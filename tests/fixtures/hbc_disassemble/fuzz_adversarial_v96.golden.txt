@@ -1,0 +1,50 @@
+function 0 "<unnamed>" arity=0 registers=0 @ pc=108
+0 PutNewOwnById r64 r0 0
+5 URshift r0 r0 r5
+9 Unreachable
+10 Unreachable
+11 PutByVal r76 r101 r115
+15 LoadConstString r69 30065
+19 Debugger
+20 LoadParam r0 0
+23 Unreachable
+24 JmpTrueLong -1448530432 r169
+30 JGreaterLong -1448516183 r169 r169
+37 JGreaterLong 1333045621 r80 r169
+44 LoadConstNull r110
+46 PutNewOwnNEById r169 r169 4537
+51 GetPNameList r0 r87 r86 r86
+56 CallLong r86 r86 1867271254
+63 Debugger
+64 CreateClosure r80 r97 0
+69 Unreachable
+70 Unreachable
+71 Unreachable
+72 Unreachable
+73 Unreachable
+74 Unreachable
+75 Unreachable
+76 Unreachable
+77 Unreachable
+78 Unreachable
+79 Unreachable
+80 Unreachable
+81 Unreachable
+82 Unreachable
+83 Unreachable
+84 Unreachable
+85 Unreachable
+86 JGreaterLong -1784043095 r149 r149
+93 JmpUndefinedLong -1785358955 r149
+99 JmpUndefinedLong -1785358955 r149
+105 JGreaterLong -1448498775 r169 r169
+112 JGreaterLong -1448498775 r169 r169
+119 JGreaterLong -1448480599 r169 r169
+126 JGreaterLong -1448498775 r120 r169
+133 JGreaterLong -1448695383 r0 r0
+140 Unreachable
+141 Unreachable
+function 1 "<unnamed>" arity=84 registers=0 @ pc=24488361
+; function-body bounds exceed file size
+function 2 "<unnamed>" arity=43 registers=0 @ pc=5658368
+; function-body bounds exceed file size

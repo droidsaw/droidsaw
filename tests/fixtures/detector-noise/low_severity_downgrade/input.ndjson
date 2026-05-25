@@ -1,0 +1,10 @@
+{"DetectorName":"Box","Raw":"realboxtoken1234abcdefghijklmnopqrstuvwxyz12345678","Verified":false}
+{"DetectorName":"Honeycomb","Raw":"hcaik_01J5XDEF7B9C2K3M5P7R9T1V3X","Verified":false}
+{"DetectorName":"Myfreshworks","Raw":"a1b2c3d4-e5f6-7890-1234-567890abcdef","Verified":false}
+{"DetectorName":"Shortcut","Raw":"abc123def456ghi789jkl012mno345pqr678","Verified":false}
+{"DetectorName":"Splunk Observability Token","Raw":"abcdefghijklmnopqrstuvwxyz0123456789","Verified":false}
+{"DetectorName":"Pendo","Raw":"eyJhbGciOiJIUzI1NiJ9.payload.signature","Verified":false}
+{"DetectorName":"AWS","Raw":"AKIAIOSFODNN7EXAMPLE","Verified":false}
+{"DetectorName":"OpenAI","Raw":"sk-proj-abcdefghijklmnopqrstuvwxyz0123","Verified":false}
+{"DetectorName":"OpenAI","Raw":"sk-Latn-SK","Verified":false}
+{"DetectorName":"Box","Raw":"AKIAIOSFODNN7EXAMPLE","Verified":true}

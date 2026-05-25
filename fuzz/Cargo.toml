@@ -1,0 +1,106 @@
+[package]
+name = "droidsaw-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+rust-version = "1.93"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Top-binary fuzz harnesses. The YARA-on-HBC composition lives here because
+# the top binary is the only crate that
+# imports both `droidsaw-apk` (yara-x scanner driver) and
+# `droidsaw-hermes` (HBC parser). Sibling-crate fuzz dirs would have to
+# add cross-crate deps that don't exist in their main Cargo.tomls.
+
+[dependencies]
+libfuzzer-sys = "0.4"
+droidsaw-apk = { path = "../../droidsaw-apk" }
+droidsaw-hermes = { path = "../../droidsaw-hermes" }
+# audit_determinism target uses write_unsigned_evidence from the top binary.
+# fuzz_mcp_tool_args / fuzz_mcp_tool_class_dispatch use the mcp feature surface.
+droidsaw = { path = "..", features = ["mcp"] }
+droidsaw-common = { path = "../../droidsaw-common" }
+# fuzz_audit_rss_capped uses AuditMode::Basic.
+droidsaw-cli-contract = { path = "../../droidsaw-cli-contract" }
+rusqlite = { version = "0.39", features = ["bundled"] }
+tempfile = "3"
+# fuzz_mcp_tool_args uses CancellationToken for the audit() method.
+tokio-util = { version = "0.7", features = ["rt"] }
+# fuzz_mcp_tool_args drives async tool methods via a current_thread runtime.
+tokio = { version = "1", features = ["full"] }
+# fuzz_mcp_tool_args constructs Parameters<T> wrappers directly.
+rmcp = { version = "1.3", features = ["server", "transport-io"] }
+serde_json = "1"
+
+[[bin]]
+name = "fuzz_yara_hbc_bundle"
+path = "fuzz_targets/fuzz_yara_hbc_bundle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_frida_smali"
+path = "fuzz_targets/fuzz_frida_smali.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "audit_determinism"
+path = "fuzz_targets/audit_determinism.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_audit_rss_capped"
+path = "fuzz_targets/fuzz_audit_rss_capped.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_mcp_tool_class_dispatch"
+path = "fuzz_targets/fuzz_mcp_tool_class_dispatch.rs"
+test = false
+doc = false
+bench = false
+required-features = ["mcp"]
+
+[[bin]]
+name = "fuzz_mcp_tool_args"
+path = "fuzz_targets/fuzz_mcp_tool_args.rs"
+test = false
+doc = false
+bench = false
+required-features = ["mcp"]
+
+[[bin]]
+name = "fuzz_cross_layer_taint_writer"
+path = "fuzz_targets/fuzz_cross_layer_taint_writer.rs"
+test = false
+doc = false
+bench = false
+
+[features]
+mcp = ["droidsaw/mcp"]
+
+[workspace]
+members = ["."]
+
+# Sibling fuzz crates carry the same explanation: declaring [workspace]
+# excludes the fuzz target from the parent workspaces (cargo-fuzz wraps
+# each target as its own crate). The patches below redirect every droidsaw
+# crate name to the local sibling checkout — `droidsaw-apk` and
+# `droidsaw-hermes` (our direct deps) transitively pull `droidsaw-common`
+# and `droidsaw-dex`, so all four are patched. Paths are relative to this
+# file.
+[patch.crates-io]
+droidsaw-common       = { path = "../../droidsaw-common" }
+droidsaw-cli-contract = { path = "../../droidsaw-cli-contract" }
+droidsaw-apk          = { path = "../../droidsaw-apk" }
+droidsaw-dex          = { path = "../../droidsaw-dex" }
+droidsaw-hermes       = { path = "../../droidsaw-hermes" }

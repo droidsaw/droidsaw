@@ -1,0 +1,5 @@
+{"DetectorName":"Square","Raw":"sq0abcXYZdefGHI012345jkl_-mnopqr","Verified":false}
+{"DetectorName":"Square","Raw":"Lcom/facebook/sq0BarBaz0123456789ABCDEFGHIJ","Verified":false}
+{"DetectorName":"Square","Raw":"sq0atp-tooshort","Verified":false}
+{"DetectorName":"Square","Raw":"junk_sq0atp-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-aBc","Verified":false}
+{"DetectorName":"Square","Raw":"sq0atp-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-aBc_trailing","Verified":false}

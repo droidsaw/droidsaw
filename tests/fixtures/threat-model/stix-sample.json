@@ -1,0 +1,48 @@
+{
+  "type": "bundle",
+  "id": "bundle--00000000-0000-7000-8000-000000000001",
+  "objects": [
+    {
+      "type": "indicator",
+      "spec_version": "2.1",
+      "id": "indicator--019dbba3-c987-7353-be7d-592937bd75ac",
+      "created":  "2026-04-23T00:00:00Z",
+      "modified": "2026-04-23T00:00:00Z",
+      "name": "Mixpanel",
+      "description": "Mixpanel product-analytics SDK for Android.",
+      "indicator_types": ["malicious-activity"],
+      "pattern_type": "x-droidsaw-pattern",
+      "pattern": "{\"indicators\":[{\"type\":\"android_package_prefix\",\"value\":\"com.mixpanel.android.\",\"match\":\"literal_prefix\"}]}",
+      "valid_from": "2012-01-01T00:00:00Z",
+      "confidence": 98,
+      "labels": ["category/analytics", "tier/hand-curated"],
+      "x_droidsaw_kind": "tracker",
+      "x_droidsaw_for_detection": true
+    },
+    {
+      "type": "indicator",
+      "spec_version": "2.1",
+      "id": "indicator--7d9a2c11-3a1f-49c4-8d7e-4d97a9c6b1a0",
+      "created":  "2026-04-23T00:00:00Z",
+      "modified": "2026-04-23T00:00:00Z",
+      "name": "AppsFlyer",
+      "description": "AppsFlyer attribution / measurement SDK.",
+      "indicator_types": ["malicious-activity"],
+      "pattern_type": "x-droidsaw-pattern",
+      "pattern": "{\"indicators\":[{\"type\":\"android_package_prefix\",\"value\":\"com.appsflyer.\",\"match\":\"literal_prefix\"}]}",
+      "valid_from": "2014-01-01T00:00:00Z",
+      "confidence": 96,
+      "labels": ["category/attribution", "tier/hand-curated"],
+      "x_droidsaw_kind": "attribution",
+      "x_droidsaw_for_detection": true
+    },
+    {
+      "type": "marking-definition",
+      "id": "marking-definition--c6c8c8cb-1aaf-4f01-9d3a-39d9d8e7d6e0",
+      "spec_version": "2.1",
+      "created": "2026-04-23T00:00:00Z",
+      "definition_type": "tlp",
+      "definition": {"tlp": "white"}
+    }
+  ]
+}

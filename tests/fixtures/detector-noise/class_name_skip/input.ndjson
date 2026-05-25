@@ -1,0 +1,4 @@
+{"DetectorName":"Box","Raw":"BatteryMonitorFactoryPeerCleaner","Verified":false}
+{"DetectorName":"Splunk Observability Token","Raw":"SpoofingApprovalScreen","Verified":false}
+{"DetectorName":"Box","Raw":"realboxtoken1234abcdefghijklmnopqrstuvwxyz","Verified":false}
+{"DetectorName":"Honeycomb","Raw":"HoneycombBitmapFactory","Verified":false}

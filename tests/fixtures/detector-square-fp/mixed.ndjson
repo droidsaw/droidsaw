@@ -1,0 +1,5 @@
+{"DetectorName":"Square","Raw":"sq0atp-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-aBcDe","Verified":true}
+{"DetectorName":"Square","Raw":"sq0abcsubstring0123456789BASE64ish__padding","Verified":false}
+{"DetectorName":"AWS","Raw":"AKIAIOSFODNN7EXAMPLE","Verified":false}
+{"DetectorName":"Square","Raw":"Lcom/facebook/audience/sq0internalClassMetadata123","Verified":false}
+{"DetectorName":"PrivateKey","Raw":"-----BEGIN RSA PRIVATE KEY-----","Verified":true}

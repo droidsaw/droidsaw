@@ -1,0 +1,1 @@
+{"js_source":{"ReactBridgeParam":{"method":"write"}},"js_func_id":4294967295,"bridge":{"js_module":"Storage","js_method":"write","dex_idx":18446744073709551615,"method_idx":4294967295},"native_sink":{"FileWrite":{"path_pattern":"/data/local/tmp"}},"native_func_id":4294967295,"native_class_descriptor":null,"native_method_signature":null,"severity":"High","cwe":532}

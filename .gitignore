@@ -1,0 +1,8 @@
+/target
+.claude/
+.droidsaw-crash/
+*.db
+
+# Secrets / local environment overrides — never commit.
+.env
+.env.*

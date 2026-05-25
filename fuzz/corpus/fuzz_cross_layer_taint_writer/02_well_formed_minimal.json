@@ -1,0 +1,1 @@
+{"js_source":"InputFieldValue","js_func_id":7,"bridge":{"js_module":"Crypto","js_method":"encrypt","dex_idx":0,"method_idx":1},"native_sink":"RuntimeExec","native_func_id":42,"native_class_descriptor":"Lcom/example/Foo;","native_method_signature":"run()V","severity":"Critical","cwe":95}
