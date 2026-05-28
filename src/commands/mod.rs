@@ -3937,6 +3937,36 @@ pub(super) fn collect_apk_findings(ctx: &CrossLayerContext, entropy_threshold: f
                 ZipAnomalyKind::BaseSplitNotFirst { .. } => {
                     ("APK_BASE_SPLIT_NOT_FIRST", Severity::High)
                 }
+                // LFH-vs-central-directory differential (CWE-436). BadPack
+                // mangles the local-file-header size/method fields so
+                // forward-validating tools (apktool / jadx / python
+                // zipfile / unzip) desync while Android's libziparchive
+                // reads the central directory and runs the entry. High:
+                // the APK installs and executes on-device but
+                // mis-reports or crashes in every standard analyst tool.
+                ZipAnomalyKind::LfhCentralSizeMismatch { .. } => {
+                    ("APK_ZIP_LFH_SIZE_MISMATCH", Severity::High)
+                }
+                ZipAnomalyKind::LfhCentralMethodMismatch { .. } => {
+                    ("APK_ZIP_LFH_METHOD_MISMATCH", Severity::High)
+                }
+                // General-purpose encryption flag (bit 0) set on an entry
+                // (Oblivion RAT). Critical: Android ignores the flag and
+                // runs the DEX while jadx / python zipfile / unzip refuse
+                // to extract it — the analyst's tooling goes blind on a
+                // live code path.
+                ZipAnomalyKind::EncryptionFlagSet { .. } => {
+                    ("APK_ZIP_ENCRYPTION_FLAG_SET", Severity::Critical)
+                }
+                // File does not begin with a ZIP signature yet parses via
+                // its trailing EOCD (Janus generalization / Mitra
+                // "polymock" content-type evasion). High: file/libmagic/AV
+                // report an attacker-chosen type while the archive still
+                // installs as an APK. (`JANUS_DEX_PREFIX` owns the
+                // specific `dex\n` shape; deduped at the producer.)
+                ZipAnomalyKind::LeadingNonZipBytes { .. } => {
+                    ("APK_ZIP_LEADING_NON_ZIP_BYTES", Severity::High)
+                }
             };
             // ZIP entry names are attacker-controlled and may appear in
             // anomaly.detail. Sanitize control bytes (terminal-escape
