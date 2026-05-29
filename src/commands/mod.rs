@@ -879,7 +879,7 @@ pub fn manifest_with_config(
         .manifest_raw
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("no AndroidManifest.xml found in APK"))?;
-    let (manifest, unknown_chunks) = Manifest::from_binary_xml_with_config(raw, cfg)?;
+    let (manifest, unknown_chunks, _findings) = Manifest::from_binary_xml_with_config(raw, cfg)?;
     let findings = manifest.security_findings();
     let exported_components_list = manifest.exported_components();
     let exported_count = exported_components_list.len();
@@ -3974,7 +3974,7 @@ pub(super) fn collect_apk_findings(ctx: &CrossLayerContext, entropy_threshold: f
         // detail string can name the offset; in practice 0x0104
         // appears at most once per AndroidManifest in the field.
         if let Some(raw) = apk.manifest_raw.as_ref()
-            && let Ok((_, unknown_chunks)) =
+            && let Ok((_, unknown_chunks, axml_findings)) =
                 Manifest::from_binary_xml_with_config(raw, &ParseConfig::lenient())
         {
             for uc in &unknown_chunks {
@@ -4000,6 +4000,13 @@ pub(super) fn collect_apk_findings(ctx: &CrossLayerContext, entropy_threshold: f
                     );
                 }
             }
+
+            // AXML parse-time findings (e.g. AXML_NON_CANONICAL_HEADER_SIZE,
+            // AXML_MULTIPLE_ROOTS) computed during decode reach the audit
+            // envelope here. Before this wire they were dropped at the
+            // crate boundary because the manifest path returned only the
+            // manifest and the unknown-chunk catalogue.
+            findings.extend(axml_findings);
         }
     }
 
