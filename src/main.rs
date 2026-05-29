@@ -548,6 +548,26 @@ fn dispatch(
                         commands::print_json(&summary)
                     })
                 })()
+            } else if format.as_deref() == Some("sarif") {
+                // `--format sarif` emits a SARIF 2.1.0 JSON report of the
+                // findings to stdout. Additive: the default JSON envelope and
+                // every other format are untouched. Findings are collected
+                // identically to the unsigned-evidence arm above.
+                (|| -> anyhow::Result<()> {
+                    let hash = CrossLayerContext::input_hash(&path)?;
+                    let mut budget = budget_spec.make_budget();
+                    droidsaw_common::diag::with_input_hash(&hash, || {
+                        let mut ctx = CrossLayerContext::parse_with_splits(
+                            &path,
+                            budget_spec.no_auto_splits,
+                            Some(&mut budget),
+                        )?;
+                        ctx.permissive_recovery = permissive_recovery_opts;
+                        let findings = commands::collect_findings(&ctx, entropy)?;
+                        let sarif = droidsaw::sarif::to_sarif(&findings);
+                        commands::print_json(&sarif)
+                    })
+                })()
             } else if let Some(unknown) = format {
                 Err(anyhow::anyhow!("unknown --format value: {unknown:?}"))
             } else {

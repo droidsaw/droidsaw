@@ -105,6 +105,13 @@ droidsaw-apk = { version = "1", features = ["test-support"] }
 # runtime dependency — production sbom emit hand-builds the JSON shape
 # via serde_json and never touches this crate.
 cyclonedx-bom = "0.8.1"
+# SARIF 2.1.0 schema-conformance gate for the `sarif` module's
+# `output_conforms_to_sarif_2_1_0_schema` test: validates `to_sarif` output
+# against the vendored OASIS SARIF 2.1.0 JSON schema. Structural validation
+# only — semantic SARIF rules (e.g. level/kind) aren't expressible in JSON
+# Schema. Not a runtime dependency. default-features off: the vendored schema
+# is self-contained, so the HTTP/file $ref resolvers are unnecessary.
+jsonschema = { version = "0.46", default-features = false }
 
 [profile.release]
 # Keep line tables so `perf record` + `samply` produce symbolicated call

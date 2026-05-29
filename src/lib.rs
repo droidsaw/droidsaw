@@ -45,6 +45,7 @@ pub mod context;
 pub mod corpus_runner;
 pub mod detectors;
 pub mod error;
+pub mod sarif;
 pub mod semgrep;
 pub mod threat_model;
 pub mod trufflehog;
