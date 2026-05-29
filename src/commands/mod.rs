@@ -2309,6 +2309,8 @@ pub fn hbc_disassemble_to<W: std::io::Write>(
     ctx: &CrossLayerContext,
     sink: &mut W,
 ) -> anyhow::Result<()> {
+    use droidsaw_hermes::parser::UnrecognizedReason;
+
     let hbc_owned = ctx
         .hbc
         .as_ref()
@@ -2333,6 +2335,40 @@ pub fn hbc_disassemble_to<W: std::io::Write>(
             "function {} {:?} arity={} registers={} @ pc={}",
             fid, name, f.param_count, f.frame_size, f.offset,
         )?;
+
+        // A function the parser marked Unrecognized has no trustworthy
+        // (offset, size): its small-header fallback offset is
+        // attacker-controllable and would route a decode into header /
+        // string-table bytes. Render an explicit comment marker naming the
+        // reason and never slice or decode this function's body.
+        if hbc.is_function_unrecognized(fid) {
+            // Sorted-ascending side-set (hermes invariant) → O(log N) lookup,
+            // not a linear scan inside the per-function loop (avoids O(N^2) on
+            // an all-OOB-overflow file). Mirrors the hermes gate.
+            let unrec = hbc.unrecognized_functions();
+            match unrec
+                .binary_search_by_key(&fid, |u| u.func_idx)
+                .ok()
+                .and_then(|pos| unrec.get(pos))
+                .map(|u| u.reason)
+            {
+                Some(UnrecognizedReason::OverflowedHeaderOutOfBounds { large_off, buf_len }) => {
+                    writeln!(
+                        sink,
+                        "; unrecognized — function region not decoded \
+                         (overflow large-header OOB: large_off={large_off}, buf_len={buf_len})"
+                    )?;
+                }
+                // `UnrecognizedReason` is `#[non_exhaustive]`, and the side-set
+                // (not the reason lookup) is the source of truth: even when the
+                // reason is absent or a future variant, the body is still
+                // refused. Emit a reason-agnostic marker rather than decode.
+                Some(_) | None => {
+                    writeln!(sink, "; unrecognized — function region not decoded")?;
+                }
+            }
+            continue;
+        }
 
         // Compute the function's bytecode slice. Adversarial offsets / sizes
         // can wrap; treat overflow / out-of-range as "no body to decode" and

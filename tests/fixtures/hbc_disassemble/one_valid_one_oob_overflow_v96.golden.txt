@@ -1,0 +1,4 @@
+function 0 "<unnamed>" arity=0 registers=0 @ pc=160
+0 Ret r0
+function 1 "<unnamed>" arity=0 registers=0 @ pc=0
+; unrecognized — function region not decoded (overflow large-header OOB: large_off=16777216, buf_len=162)
