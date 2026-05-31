@@ -4080,6 +4080,7 @@ pub(super) fn collect_apk_findings(ctx: &CrossLayerContext, entropy_threshold: f
     let mut detector_indeterminate: Vec<Finding> = Vec::new();
     let mut duplicate_class_def: Vec<Finding> = Vec::new();
     let mut class_data_off_collision: Vec<Finding> = Vec::new();
+    let mut spec_invariant: Vec<Finding> = Vec::new();
     for (i, dex) in ctx.dex.iter().enumerate() {
         let Some(dex_data) = ctx.dex_bytes(i) else {
             continue;
@@ -4119,6 +4120,11 @@ pub(super) fn collect_apk_findings(ctx: &CrossLayerContext, entropy_threshold: f
             "DEX_CLASS_DATA_OFF_COLLISION_TRUNCATED",
             Layer::Dex,
         ));
+        spec_invariant.extend(cap_findings(
+            droidsaw_dex::diag::collect_spec_invariant_findings(dex),
+            "DEX_SPEC_INVARIANT_TRUNCATED",
+            Layer::Dex,
+        ));
     }
     findings.extend(cap_findings(unrecognized, "DEX_UNRECOGNIZED_TRUNCATED", Layer::Dex));
     findings.extend(cap_findings(header_map, "DEX_HEADER_MAP_TRUNCATED", Layer::Dex));
@@ -4137,6 +4143,11 @@ pub(super) fn collect_apk_findings(ctx: &CrossLayerContext, entropy_threshold: f
     findings.extend(cap_findings(
         class_data_off_collision,
         "DEX_CLASS_DATA_OFF_COLLISION_TRUNCATED",
+        Layer::Dex,
+    ));
+    findings.extend(cap_findings(
+        spec_invariant,
+        "DEX_SPEC_INVARIANT_TRUNCATED",
         Layer::Dex,
     ));
 
