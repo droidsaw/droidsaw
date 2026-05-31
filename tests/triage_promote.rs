@@ -136,9 +136,14 @@ fn dry_run_for_dex_ssa_bundle() {
     assert_eq!(plan["input_hash"], "deadbeefcafebabe");
     assert_eq!(plan["wrote"], false);
     assert_eq!(plan["input_bytes"], 15);
+    // `plan_promotion` canonicalizes the workspace (`args.workspace.canonicalize()`),
+    // so the expected path must too — otherwise the tmpdir symlink (e.g. macOS
+    // `/tmp` -> `/private/tmp`) makes this exact-string compare spuriously fail.
     assert_eq!(
         plan["fixture_path"].as_str().unwrap(),
         workspace
+            .canonicalize()
+            .unwrap()
             .join("droidsaw-dex/tests/fixtures/adversarial/fuzz_ssa/deadbeefcafebabe.bin")
             .display()
             .to_string()
