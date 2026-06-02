@@ -18,6 +18,9 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 droidsaw-apk = { path = "../../droidsaw-apk" }
 droidsaw-hermes = { path = "../../droidsaw-hermes" }
+# fuzz_cross_layer_class_data parses input via DexFile::parse and passes
+# &DexFile into the three class_data drivers.
+droidsaw-dex = { path = "../../droidsaw-dex" }
 # audit_determinism target uses write_unsigned_evidence from the top binary.
 # fuzz_mcp_tool_args / fuzz_mcp_tool_class_dispatch use the mcp feature surface.
 droidsaw = { path = "..", features = ["mcp"] }
@@ -81,6 +84,13 @@ required-features = ["mcp"]
 [[bin]]
 name = "fuzz_cross_layer_taint_writer"
 path = "fuzz_targets/fuzz_cross_layer_taint_writer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_cross_layer_class_data"
+path = "fuzz_targets/fuzz_cross_layer_class_data.rs"
 test = false
 doc = false
 bench = false

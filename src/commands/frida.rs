@@ -267,6 +267,20 @@ fn build_method_flags(dex: &DexFile, raw: &[u8]) -> BTreeMap<MethodKey, u32> {
     method_flags
 }
 
+/// Fuzz-only driver for [`build_method_flags`]. Calls it and drops the
+/// result. The return type is `()` rather than `BTreeMap<MethodKey, u32>`
+/// because `MethodKey` is private to this module; returning the map would
+/// require making `MethodKey` `pub`, which the `private_interfaces` lint
+/// forbids and which would widen the public surface for no consumer.
+///
+/// The drop preserves the no-panic property under test: the fuzz harness
+/// reaches the full class_data walk in `build_method_flags`; the map's
+/// contents are not the surface under test.
+#[doc(hidden)]
+pub fn __fuzz_build_method_flags(dex: &DexFile, raw: &[u8]) {
+    let _ = build_method_flags(dex, raw);
+}
+
 #[allow(
     clippy::arithmetic_side_effects,
     clippy::as_conversions,

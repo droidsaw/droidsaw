@@ -46,7 +46,9 @@ pub mod triage;
 mod frida;
 pub use frida::frida;
 #[doc(hidden)]
-pub use frida::{proto_to_overload, smali_field_to_dotted, smali_split_args};
+pub use frida::{
+    __fuzz_build_method_flags, proto_to_overload, smali_field_to_dotted, smali_split_args,
+};
 
 mod sbom;
 pub use sbom::sbom;
