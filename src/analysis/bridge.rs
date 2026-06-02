@@ -163,7 +163,18 @@ fn scan_react_module_annotations(
     dex: &droidsaw_dex::DexFile,
 ) -> BTreeMap<TypeIdx, NativeModuleName> {
     let mut out: BTreeMap<TypeIdx, NativeModuleName> = BTreeMap::new();
-    for class_def in &dex.class_defs {
+    for (class_defs_idx, class_def) in dex.class_defs.iter().enumerate() {
+        // Shadow gate: `out` is keyed by `class_idx`, and a same-key
+        // insert OVERWRITES. On a duplicate-`class_idx` pair the later
+        // row's `@ReactModule(name=)` would last-win over the canonical
+        // (first) row's name, letting an attacker plant a malicious
+        // module name on a shadow row and have the bridge resolver
+        // attribute it to the canonical class. Skip shadowed rows so the
+        // resolved name matches the first-wins row `class_def_for_type`
+        // pins.
+        if dex.class_def_is_shadowed(class_defs_idx) {
+            continue;
+        }
         if class_def.annotations_off == 0 {
             continue;
         }
@@ -211,4 +222,31 @@ fn scan_react_module_annotations(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod shadow_gate_tests {
+    use super::*;
+    use crate::analysis::dup_class_fixture;
+
+    /// A duplicate-`class_idx` pair where the canonical (first) row's
+    /// `@ReactModule(name=)` is `CanonicalModule` and the shadow
+    /// (second) row's is `ShadowModule`. The `out` map is keyed by
+    /// `class_idx` and a same-key insert overwrites, so without the
+    /// shadow gate the scan would last-win to `ShadowModule`. With the
+    /// gate the resolver reports the first-wins canonical name.
+    #[test]
+    fn react_module_scan_ignores_shadow_row_name() {
+        let dex = dup_class_fixture::for_react_module();
+        let out = scan_react_module_annotations(&dex);
+
+        let resolved = out
+            .get(&TypeIdx(dup_class_fixture::DUP_TYPE_IDX))
+            .expect("the duplicated class resolves to one module name");
+        assert_eq!(
+            resolved.as_str(),
+            "CanonicalModule",
+            "shadow row's module name must not overwrite the canonical row's"
+        );
+    }
 }

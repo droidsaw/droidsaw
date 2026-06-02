@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use droidsaw_dex::DexFile;
 use droidsaw_dex::decode::parse_class_data;
 use droidsaw_dex::xrefs::{method_key_for_idx, MethodKey, Xrefs};
 
@@ -228,6 +229,44 @@ fn emit_class_body(class_methods: &[(&MethodKey, Option<u32>)]) -> String {
     body
 }
 
+/// Build the per-DEX `MethodKey → access_flags` map the Frida hook
+/// codegen consults to choose an interception strategy. Walks each
+/// non-shadowed `class_def`'s class_data, mapping every method to its
+/// access_flags.
+///
+/// The map is keyed by `MethodKey`, so a same-key insert OVERWRITES. On
+/// a duplicate-`class_idx` pair the canonical and shadow rows resolve to
+/// the same `MethodKey` for a shared method_idx; without the shadow gate
+/// the shadow row's access_flags would last-win over the canonical
+/// row's, letting an attacker mask malicious flags in the emitted hook
+/// stubs. The gate skips shadowed rows so the flags reflect the
+/// first-wins canonical class that `class_def_for_type` pins.
+fn build_method_flags(dex: &DexFile, raw: &[u8]) -> BTreeMap<MethodKey, u32> {
+    let mut method_flags: BTreeMap<MethodKey, u32> = BTreeMap::new();
+    for (class_defs_idx, cd) in dex.class_defs.iter().enumerate() {
+        if dex.class_def_is_shadowed(class_defs_idx) {
+            continue;
+        }
+        if cd.class_data_off == 0 {
+            continue;
+        }
+        let class_data = match parse_class_data(raw, cd.class_data_off) {
+            Ok(c) => c,
+            Err(_) => continue,
+        };
+        for em in class_data
+            .direct_methods
+            .iter()
+            .chain(class_data.virtual_methods.iter())
+        {
+            if let Some(mk) = method_key_for_idx(dex, em.method_idx) {
+                method_flags.insert(mk, em.access_flags);
+            }
+        }
+    }
+    method_flags
+}
+
 #[allow(
     clippy::arithmetic_side_effects,
     clippy::as_conversions,
@@ -293,25 +332,7 @@ pub fn frida(ctx: &CrossLayerContext, search: &str) -> anyhow::Result<Value> {
             Err(_) => continue,
         };
 
-        let mut method_flags: BTreeMap<MethodKey, u32> = BTreeMap::new();
-        for cd in &dex.class_defs {
-            if cd.class_data_off == 0 {
-                continue;
-            }
-            let class_data = match parse_class_data(raw, cd.class_data_off) {
-                Ok(c) => c,
-                Err(_) => continue,
-            };
-            for em in class_data
-                .direct_methods
-                .iter()
-                .chain(class_data.virtual_methods.iter())
-            {
-                if let Some(mk) = method_key_for_idx(dex, em.method_idx) {
-                    method_flags.insert(mk, em.access_flags);
-                }
-            }
-        }
+        let method_flags = build_method_flags(dex, raw);
 
         for (matched_str, method_keys) in &xrefs.string_to_methods {
             if !re.is_match(matched_str) {
@@ -645,5 +666,31 @@ mod tests {
         assert!(body.contains("// native method doNative:"));
         assert!(body.contains("// abstract method doAbstract:"));
         assert!(body.contains("cls.doConcrete.overload().implementation = function()"));
+    }
+
+    /// `build_method_flags` keys on `MethodKey`. On a duplicate-`class_idx`
+    /// pair whose two rows declare the SAME method (same method_idx →
+    /// same `MethodKey`) with DIFFERENT access_flags, an ungated walk
+    /// would last-win to the shadow row's flags. Here the canonical
+    /// (first) row's method is concrete (flags 0) and the shadow row's
+    /// is ACC_NATIVE; the gate must keep the canonical flags so the
+    /// codegen does not mistake the method for native.
+    #[test]
+    fn build_method_flags_uses_canonical_row_flags() {
+        const ACCESS_FLAG_NATIVE: u32 = 0x100;
+        // Both rows reference method_idx 0 (→ same MethodKey "canonMethod");
+        // canonical non-native, shadow native.
+        let fx = crate::analysis::dup_class_fixture::with_native_method_rows(
+            0, false, 0, true,
+        );
+        let flags = build_method_flags(&fx.dex, &fx.raw);
+
+        assert_eq!(flags.len(), 1, "the duplicated method must map to one key");
+        let (_key, value) = flags.iter().next().expect("one entry");
+        assert_eq!(
+            *value & ACCESS_FLAG_NATIVE,
+            0,
+            "shadow row's ACC_NATIVE flag must not last-win over the canonical row's flags"
+        );
     }
 }

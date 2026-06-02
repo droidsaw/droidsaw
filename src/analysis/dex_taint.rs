@@ -334,7 +334,16 @@ const ACC_NATIVE: u32 = 0x0100;
 /// makes downstream `.contains(&m_idx)` a no-op gate.
 pub fn collect_native_methods(dex: &DexFile, raw: &[u8]) -> BTreeSet<MethodIdx> {
     let mut native = BTreeSet::new();
-    for cd in &dex.class_defs {
+    for (class_defs_idx, cd) in dex.class_defs.iter().enumerate() {
+        // Shadow gate: a duplicate-`class_idx` shadow row may point at a
+        // different `class_data_off` whose method access_flags get OR'd
+        // into `native` across both rows. An attacker controls the shadow
+        // row's class_data, so without the gate the native-method set
+        // reflects rows that `class_def_for_type` never resolves. Skip
+        // shadowed rows so the set is the first-wins canonical view.
+        if dex.class_def_is_shadowed(class_defs_idx) {
+            continue;
+        }
         if cd.class_data_off == 0 {
             continue;
         }
@@ -751,7 +760,16 @@ impl DexTaintAnalysis {
         let mut corrupted_methods_skipped: usize = 0;
 
         for ((dex_idx, dex), &data) in dex_files.iter().enumerate().zip(dex_data.iter()) {
-            for cd in &dex.class_defs {
+            for (class_defs_idx, cd) in dex.class_defs.iter().enumerate() {
+                // Shadow gate: a duplicate-`class_idx` shadow row would
+                // register the same method under a SECOND interned
+                // `class_id` in `by_method_name`, producing double tuples
+                // for one logical method and method-id ambiguity in the
+                // CHA / cross-layer taint stitcher. Skip shadowed rows so
+                // the index reflects the first-wins canonical class set.
+                if dex.class_def_is_shadowed(class_defs_idx) {
+                    continue;
+                }
                 let Ok(class_desc) = dex.get_type_descriptor(cd.class_idx) else {
                     corrupted_methods_skipped =
                         corrupted_methods_skipped.saturating_add(1);
@@ -1530,6 +1548,64 @@ mod native_method_tests {
         assert!(
             total_native > 0,
             "expected vendored RN APK to contain at least one framework ACC_NATIVE method",
+        );
+    }
+}
+
+#[cfg(test)]
+mod shadow_gate_tests {
+    use super::*;
+    use crate::analysis::dup_class_fixture;
+
+    /// `collect_native_methods` unions ACC_NATIVE method idxs across all
+    /// `class_def` rows. On a duplicate-`class_idx` pair where the
+    /// canonical (first) row is NON-native and the shadow (second) row
+    /// declares a native method, an ungated walk would attribute the
+    /// shadow row's native method to the class. The shadow gate skips
+    /// row 1, so only the canonical row's (empty native) set survives.
+    #[test]
+    fn collect_native_methods_skips_shadow_row() {
+        // Canonical method idx 0 (non-native), shadow method idx 1
+        // (native).
+        let fx = dup_class_fixture::with_native_method_rows(0, false, 1, true);
+        let native = collect_native_methods(&fx.dex, &fx.raw);
+
+        assert!(
+            !native.contains(&MethodIdx(1)),
+            "shadow row's native method must not be attributed to the canonical class"
+        );
+        assert!(
+            native.is_empty(),
+            "canonical (first-wins) row is non-native, so the native set is empty; \
+             got {native:?}"
+        );
+    }
+
+    /// `collect_unified_code_index` registers each `(class, method)`
+    /// under an interned `class_id` in `by_method_name`. A shadow row
+    /// re-registers the same method under a second `class_id`, yielding
+    /// double tuples for one logical method. The shadow gate drops the
+    /// shadow row, so each method name maps to exactly one tuple.
+    #[test]
+    fn unified_code_index_skips_shadow_row() {
+        // Both rows declare a method with code (the fixture emits a
+        // non-zero code_off) so they reach by_method_name registration.
+        // The rows carry DISTINCT method names ("canonMethod" /
+        // "shadowMethod"), so a missing gate would surface the shadow
+        // method as its own index entry.
+        let fx = dup_class_fixture::with_native_method_rows(0, false, 1, false);
+
+        let dex_files = vec![fx.dex];
+        let dex_data: Vec<&[u8]> = vec![fx.raw.as_slice()];
+        let analysis = DexTaintAnalysis::collect_unified_code_index(&dex_files, &dex_data);
+
+        assert!(
+            analysis.by_method_name.contains_key("canonMethod"),
+            "canonical (first-wins) row's method must still be indexed"
+        );
+        assert!(
+            !analysis.by_method_name.contains_key("shadowMethod"),
+            "shadow row's method name must not be indexed; the gate drops the shadow class_def"
         );
     }
 }

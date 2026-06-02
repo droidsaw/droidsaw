@@ -87,6 +87,16 @@ pub fn export(ctx: &CrossLayerContext, output: &str) -> anyhow::Result<Value> {
             string_rows = string_rows.saturating_add(1);
         }
         for (j, cd) in dex.class_defs.iter().enumerate() {
+            // Shadow gate: the `classes` table is keyed by the enumerate
+            // position `j`, so a duplicate-`class_idx` shadow row gets a
+            // distinct key and BOTH rows persist — amplifying class counts
+            // and introducing `class_idx`-join ambiguity for downstream
+            // SQLite consumers (xrefs queries, finding correlation). Skip
+            // the shadow row before the INSERT so the export reflects the
+            // first-wins canonical class that `class_def_for_type` pins.
+            if dex.class_def_is_shadowed(j) {
+                continue;
+            }
             let name = dex
                 .type_descriptors
                 .get(cd.class_idx.0 as usize)
@@ -1579,5 +1589,52 @@ mod trufflehog_fp_tests {
         assert!(!trufflehog_is_known_fp("Slack", "xoxb-1234", &set));
         // Unknown detector — fail-open per the function contract.
         assert!(!trufflehog_is_known_fp("UnknownDetector", "anything", &set));
+    }
+}
+
+#[cfg(test)]
+mod shadow_gate_tests {
+    use super::export;
+    use crate::analysis::dup_class_fixture;
+    use crate::context::CrossLayerContext;
+
+    /// The SQLite `classes` table is keyed by the enumerate position
+    /// `j`, so a duplicate-`class_idx` pair gets two distinct keys and
+    /// — without the shadow gate — BOTH rows persist via
+    /// `INSERT OR REPLACE`. This is the highest-stakes site: a persisted
+    /// shadow row amplifies class counts and introduces `class_idx`-join
+    /// ambiguity for downstream consumers. The gate must skip the shadow
+    /// row before its INSERT, leaving exactly one `classes` row.
+    #[test]
+    fn export_persists_only_canonical_class_row() {
+        let dex = dup_class_fixture::for_export();
+        let ctx = CrossLayerContext {
+            path: "test://dup-class".to_string(),
+            apk: None,
+            hbc: None,
+            dex: vec![dex],
+            dex_direct_bytes: None,
+            loaded_split_names: Vec::new(),
+            hermes_findings: Vec::new(),
+            permissive_recovery: droidsaw_apk::PermissiveRecoveryOpts::default(),
+        };
+
+        let tmp = tempfile::NamedTempFile::new().expect("temp db");
+        let db_path = tmp.path().to_str().expect("utf-8 path").to_string();
+        export(&ctx, &db_path).expect("export succeeds");
+
+        let conn = rusqlite::Connection::open(&db_path).expect("open db");
+        let class_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM classes WHERE layer = 'dex1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count classes");
+        assert_eq!(
+            class_count, 1,
+            "only the canonical (first-wins) class row may persist; \
+             the shadow duplicate-class_idx row must be gated out"
+        );
     }
 }
