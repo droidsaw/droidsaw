@@ -1320,14 +1320,13 @@ fn run_core_audit_blocking(
     let run_id = format!("{}-{ts}", mode.as_cli_str());
 
     let t_findings = std::time::Instant::now();
-    let (severity_summary, top_findings, total, findings_persisted, taint_count, finding_xrefs_written, apk_summary) = {
+    let (severity_summary, top_findings, total, findings_persisted, taint_count, finding_xrefs_written, severity_by_gauge, apk_summary) = {
         let guard = state.lock().unwrap_or_else(|e| e.into_inner());
         let ctx = guard
             .as_ref()
             .ok_or_else(|| McpError::invalid_params("no file loaded — call load first", None))?;
         let hash = CrossLayerContext::hash_path(std::path::Path::new(&ctx.path));
         let findings_result = droidsaw_common::diag::with_input_hash(&hash, || -> anyhow::Result<_> {
-            use droidsaw_common::Severity;
             let findings = crate::commands::collect_findings(ctx, entropy)?;
             let total = findings.len();
             // Canonical taint-flow accounting — same helper the CLI
@@ -1368,24 +1367,22 @@ fn run_core_audit_blocking(
                 *c = c.saturating_add(1);
             }
 
-            let top: Vec<serde_json::Value> = findings
-                .iter()
-                .filter(|f| matches!(f.severity, Severity::Critical | Severity::High))
-                .take(5)
-                .map(|f| {
-                    serde_json::json!({
-                        "severity": format!("{:?}", f.severity),
-                        "id": f.id,
-                        "detail": f.detail,
-                        "cwe": f.cwe,
-                    })
-                })
-                .collect();
+            // Gauge-stratified severity histogram + Semantic-first capped
+            // projection, both from the same in-memory `findings` slice that
+            // fed `counts` (the flat severity_summary), through the canonical
+            // helpers shared with the CLI path so the shape cannot drift
+            // between transports.
+            let severity_by_gauge =
+                crate::commands::audit_envelope::AuditEnvelope::stratify_by_gauge(&findings);
+            let top = crate::commands::audit_envelope::AuditEnvelope::rank_top_findings(
+                &findings,
+                crate::commands::audit_envelope::TOP_FINDINGS_CAP,
+            );
 
             let finding_xrefs_written =
                 crate::commands::write_finding_xrefs_db(ctx, &findings, &db_path).unwrap_or(0);
 
-            Ok((counts, top, total, findings_persisted, taint_count, finding_xrefs_written))
+            Ok((counts, top, total, findings_persisted, taint_count, finding_xrefs_written, severity_by_gauge))
         })
         .map_err(|e| sanitize_to_mcp_error("audit findings", &e, ErrorCategory::InternalError))?;
 
@@ -1463,8 +1460,8 @@ fn run_core_audit_blocking(
             }
         };
 
-        let (severity_summary, top_findings, total, findings_persisted, taint_count, finding_xrefs_written) = findings_result;
-        (severity_summary, top_findings, total, findings_persisted, taint_count, finding_xrefs_written, apk_summary)
+        let (severity_summary, top_findings, total, findings_persisted, taint_count, finding_xrefs_written, severity_by_gauge) = findings_result;
+        (severity_summary, top_findings, total, findings_persisted, taint_count, finding_xrefs_written, severity_by_gauge, apk_summary)
     };
     #[allow(
         clippy::as_conversions,
@@ -1639,6 +1636,7 @@ fn run_core_audit_blocking(
         findings_emitted: total as u64,
         taint_flow_count: taint_count,
         severity_summary: severity_summary_u64,
+        severity_by_gauge,
         top_findings,
         truncated: top_findings_truncated,
         db_path: Some(db_path.display().to_string()),

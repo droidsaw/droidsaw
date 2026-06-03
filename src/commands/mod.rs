@@ -3389,6 +3389,15 @@ pub fn audit_light_with_mode(
     // optional fields are populated, not in the struct shape itself.
     let taint_flow_count =
         audit_envelope::AuditEnvelope::count_taint_flow_findings(&findings);
+    // Gauge-stratified severity histogram + Semantic-first capped projection,
+    // both built from the same `findings` slice that fed `severity_summary`
+    // above, through the canonical helpers so the shape cannot drift from the
+    // MCP path. Computed before `findings` is moved into the envelope.
+    let severity_by_gauge = audit_envelope::AuditEnvelope::stratify_by_gauge(&findings);
+    let top_findings = audit_envelope::AuditEnvelope::rank_top_findings(
+        &findings,
+        audit_envelope::TOP_FINDINGS_CAP,
+    );
     let envelope = audit_envelope::AuditEnvelope {
         schema_version: audit_envelope::AUDIT_ENVELOPE_VERSION,
         findings,
@@ -3396,7 +3405,8 @@ pub fn audit_light_with_mode(
         findings_emitted: count as u64,
         taint_flow_count,
         severity_summary,
-        top_findings: vec![],
+        severity_by_gauge,
+        top_findings,
         truncated: false,
         db_path: None,
         db_queries: None,

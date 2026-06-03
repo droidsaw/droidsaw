@@ -10,12 +10,18 @@
 //! | Field             | CLI (`audit_light`) | MCP (`audit`)      |
 //! |-------------------|---------------------|--------------------|
 //! | `findings`        | full inline list    | empty (in DB)      |
-//! | `top_findings`    | empty               | ≤5 Critical/High   |
+//! | `top_findings`    | ≤5 Semantic-first Critical/High | ≤5 Semantic-first Critical/High |
+//! | `severity_by_gauge` | gauge-stratified  | gauge-stratified   |
 //! | `truncated`       | false               | true when `top_findings` < total High+ |
 //! | `db_path`         | `None`              | `Some("…")`        |
 //! | `db_queries`      | `None`              | `Some({…})`        |
 //! | `detectors`       | `Some({…})`         | `None`             |
 //! | `timings_ms`      | `None`              | `Some({…})`        |
+//!
+//! Both adapters build `top_findings` via [`AuditEnvelope::rank_top_findings`]
+//! and `severity_by_gauge` via [`AuditEnvelope::stratify_by_gauge`] over the
+//! same finding set that feeds the flat `severity_summary`; the CLI
+//! additionally carries the full list inline in `findings`.
 //!
 //! `schema_version` is carried on every response so downstream consumers can
 //! gate on breaking changes (see `threat_model::envelope::SCHEMA_VERSION` for
@@ -24,7 +30,7 @@
 
 use std::collections::BTreeMap;
 
-use droidsaw_common::Finding;
+use droidsaw_common::{Finding, GaugeClass};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -32,7 +38,18 @@ use serde_json::Value;
 ///
 /// Bump only for **breaking** field changes (removed field, renamed field,
 /// changed type). New optional fields are additive and do not require a bump.
-pub const AUDIT_ENVELOPE_VERSION: u32 = 1;
+///
+/// Bumped to `2` when `severity_by_gauge` was added: the field is additive
+/// (`#[serde(default)]`), so old envelopes still deserialize, but the bump
+/// signals to downstream consumers that the gauge-stratified summary is
+/// available on responses at this version and above.
+pub const AUDIT_ENVELOPE_VERSION: u32 = 2;
+
+/// Cap on the `top_findings` capped projection. Shared by both audit
+/// adapters via [`AuditEnvelope::rank_top_findings`] so the two transports
+/// project the same number of findings. The MCP `truncated` flag is set when
+/// the Critical/High population exceeds this cap.
+pub const TOP_FINDINGS_CAP: usize = 5;
 
 /// Per-APK shape statistics derived from the `CrossLayerContext` the audit
 /// pipeline already builds.  Surfaced in the envelope so corpus-sweep scripts
@@ -75,6 +92,44 @@ pub struct ApkSummary {
     pub dex_classes_total: u64,
 }
 
+/// Severity histogram split by [`GaugeClass`] noise tier.
+///
+/// The flat `severity_summary` tallies every finding regardless of tier,
+/// which lets repackaging artefacts (signing facts, ZIP/encoding noise)
+/// dominate the Critical/High counts and bury the attacker-relevant
+/// surface. This struct stratifies the same set of findings into three
+/// disjoint buckets so a consumer can read the *actionable* severity
+/// histogram first:
+///
+/// - `actionable` — [`GaugeClass::Semantic`]: taint flows, manifest
+///   intent, deeplink exposure, obfuscation — everything attacker-relevant.
+///   This is the default tier for any finding ID not explicitly listed in
+///   the other two.
+/// - `signing_facts` — [`GaugeClass::Cryptographic`]: certificate / signing
+///   block facts (`SPLIT_KEY_MISMATCH`, `WEAK_SIGNATURE`, `DEBUG_CERT`, …).
+///   Invariant under lossless repackaging.
+/// - `encoding_noise` — [`GaugeClass::Representational`]: ZIP / resource /
+///   asset encoding artefacts (`ENCRYPTED_ASSET`, `ZIP_REPACKAGED`, …).
+///
+/// Each bucket is keyed on the `Debug` name of
+/// [`droidsaw_common::Severity`] (e.g. `"Critical"`, `"High"`), exactly
+/// like `severity_summary`. By construction the per-severity sum across all
+/// three buckets equals the flat `severity_summary` count for that severity
+/// (see [`AuditEnvelope::stratify_by_gauge`]); nothing is dropped, the same
+/// finding set is merely re-bucketed.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct SeverityStrata {
+    /// [`GaugeClass::Semantic`] severity histogram — the attacker-relevant
+    /// surface a reviewer should triage first.
+    pub actionable: BTreeMap<String, u64>,
+    /// [`GaugeClass::Cryptographic`] severity histogram — signing / cert
+    /// facts, invariant under repackaging.
+    pub signing_facts: BTreeMap<String, u64>,
+    /// [`GaugeClass::Representational`] severity histogram — ZIP / resource
+    /// / asset encoding artefacts.
+    pub encoding_noise: BTreeMap<String, u64>,
+}
+
 /// One canonical response shape for every `audit` invocation, whether issued
 /// via the CLI or MCP transport.
 ///
@@ -115,11 +170,30 @@ pub struct AuditEnvelope {
 
     /// Severity histogram keyed on the `Debug` name of
     /// [`droidsaw_common::Severity`] (e.g. `"Critical"`, `"High"`).
+    ///
+    /// This is the **flat** tally over *all* findings — it does not
+    /// distinguish actionable findings from signing/encoding noise. Kept
+    /// unchanged for back-compat; prefer `severity_by_gauge.actionable`
+    /// when you want the attacker-relevant histogram.
     pub severity_summary: BTreeMap<String, u64>,
 
-    /// Capped projection (≤ 5) of Critical/High findings for MCP consumers
-    /// that want immediate signal without a follow-up `query` call.
-    /// Empty when the CLI path is used (full list is in `findings`).
+    /// Severity histogram **stratified by [`GaugeClass`]** — the same
+    /// finding set as `severity_summary`, split into `actionable` /
+    /// `signing_facts` / `encoding_noise` so a consumer can read the
+    /// attacker-relevant severity counts without signing/encoding facts
+    /// inflating them. Built by [`AuditEnvelope::stratify_by_gauge`] on
+    /// both the CLI and MCP paths from the same finding set that feeds
+    /// `severity_summary`.
+    ///
+    /// `#[serde(default)]`: an envelope serialized before this field
+    /// existed deserializes with an empty [`SeverityStrata`].
+    #[serde(default)]
+    pub severity_by_gauge: SeverityStrata,
+
+    /// Capped projection (≤ [`TOP_FINDINGS_CAP`]) of Critical/High findings,
+    /// ranked Semantic-first via [`AuditEnvelope::rank_top_findings`]. Both
+    /// the CLI and MCP paths populate it; the CLI path additionally carries
+    /// the full finding list in `findings`.
     pub top_findings: Vec<Value>,
 
     /// `true` when `top_findings` is a truncated view of the full High+
@@ -196,6 +270,85 @@ impl AuditEnvelope {
             })
             .count() as u64
     }
+
+    /// Bucket a finding slice into a [`SeverityStrata`] — the canonical
+    /// gauge-stratified severity summary for [`Self::severity_by_gauge`].
+    ///
+    /// Each finding is routed by [`GaugeClass::of`] on its `id`
+    /// ([`GaugeClass::Semantic`] → `actionable`, `Cryptographic` →
+    /// `signing_facts`, `Representational` → `encoding_noise`) and tallied
+    /// under the `Debug` name of its severity — exactly the key shape the
+    /// flat `severity_summary` uses.
+    ///
+    /// Both the CLI and MCP audit paths MUST build `severity_by_gauge`
+    /// through this one helper, so the stratification cannot drift between
+    /// transports. Signal-preserving invariant: for every severity, the
+    /// sum of the three buckets' counts equals the flat `severity_summary`
+    /// count for that severity — nothing is dropped, the same findings are
+    /// re-bucketed.
+    pub fn stratify_by_gauge(findings: &[Finding]) -> SeverityStrata {
+        let mut strata = SeverityStrata::default();
+        for f in findings {
+            let bucket = match GaugeClass::of(&f.id) {
+                GaugeClass::Semantic => &mut strata.actionable,
+                GaugeClass::Cryptographic => &mut strata.signing_facts,
+                GaugeClass::Representational => &mut strata.encoding_noise,
+            };
+            let key = format!("{:?}", f.severity);
+            let c = bucket.entry(key).or_insert(0);
+            *c = c.saturating_add(1);
+        }
+        strata
+    }
+
+    /// Build the capped `top_findings` projection, ordered **actionable
+    /// (Semantic) first, then by severity** — so the reader sees the
+    /// attacker-relevant surface before signing/encoding facts of the same
+    /// severity.
+    ///
+    /// Only Critical/High findings are projected (the same filter the
+    /// adapters used inline before this helper consolidated them), capped
+    /// at `cap`. Within the actionable / non-actionable split, findings are
+    /// ordered by ascending [`droidsaw_common::Severity`] (`Critical` <
+    /// `High` per its derived `Ord`), then by `id` for a stable,
+    /// deterministic projection. The sort is **stable**, so for inputs
+    /// already sorted by `(severity, id)` it only lifts Semantic findings
+    /// ahead of equal-severity noise without otherwise reshuffling.
+    ///
+    /// Both audit paths route their `top_findings` construction through this
+    /// helper so the ordering and JSON shape cannot drift between
+    /// transports. The projected JSON object shape (`severity`/`id`/
+    /// `detail`/`cwe`) is the long-standing `top_findings` contract.
+    pub fn rank_top_findings(findings: &[Finding], cap: usize) -> Vec<Value> {
+        use droidsaw_common::Severity;
+        let mut ranked: Vec<&Finding> = findings
+            .iter()
+            .filter(|f| matches!(f.severity, Severity::Critical | Severity::High))
+            .collect();
+        // Actionable (Semantic) first, then by severity (Critical before
+        // High via derived Ord), then id for determinism.
+        ranked.sort_by(|a, b| {
+            let a_actionable = GaugeClass::of(&a.id) == GaugeClass::Semantic;
+            let b_actionable = GaugeClass::of(&b.id) == GaugeClass::Semantic;
+            // `true` should sort first → reverse the bool comparison.
+            b_actionable
+                .cmp(&a_actionable)
+                .then_with(|| a.severity.cmp(&b.severity))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        ranked
+            .into_iter()
+            .take(cap)
+            .map(|f| {
+                serde_json::json!({
+                    "severity": format!("{:?}", f.severity),
+                    "id": f.id,
+                    "detail": f.detail,
+                    "cwe": f.cwe,
+                })
+            })
+            .collect()
+    }
 }
 
 /// Navigation + pagination metadata embedded in every `AuditEnvelope`.
@@ -232,6 +385,7 @@ mod tests {
             findings_emitted: 0,
             taint_flow_count: 0,
             severity_summary: BTreeMap::new(),
+            severity_by_gauge: SeverityStrata::default(),
             top_findings: vec![],
             truncated: false,
             db_path: None,
@@ -356,7 +510,7 @@ mod tests {
         let env = minimal_envelope();
         let json = serde_json::to_string(&env).expect("serialize");
         assert!(
-            json.contains("\"schema_version\":1"),
+            json.contains(&format!("\"schema_version\":{AUDIT_ENVELOPE_VERSION}")),
             "schema_version must appear in JSON; got: {json}",
         );
     }
@@ -464,5 +618,149 @@ mod tests {
         assert_eq!(cli_view.db_path.as_deref(), Some("/tmp/test.db"));
         assert!(cli_view.findings.is_empty());
         assert_eq!(cli_view.top_findings.len(), 1);
+    }
+
+    // ── gauge stratification + Semantic-first ranking ─────────────────────
+
+    /// A mixed finding set with one finding per gauge class, used by the
+    /// stratify / rank tests below. IDs only — no app names.
+    ///
+    /// - `SPLIT_KEY_MISMATCH` → `GaugeClass::Cryptographic` (signing_facts),
+    ///   Critical.
+    /// - `ENCRYPTED_ASSET`    → `GaugeClass::Representational` (encoding_noise),
+    ///   High.
+    /// - `DEX_TAINT_FLOW`     → `GaugeClass::Semantic` (actionable), High.
+    fn mixed_gauge_findings() -> Vec<Finding> {
+        use droidsaw_common::{Finding, Layer, Severity};
+        vec![
+            Finding::new("SPLIT_KEY_MISMATCH", Layer::Apk, Severity::Critical, "cert mismatch"),
+            Finding::new("ENCRYPTED_ASSET", Layer::Apk, Severity::High, "encrypted blob"),
+            Finding::new("DEX_TAINT_FLOW", Layer::Dex, Severity::High, "source to sink"),
+        ]
+    }
+
+    /// The three fixture IDs must classify as intended — this anchors the rest
+    /// of the gauge tests to the canonical `GaugeClass::of` table.
+    #[test]
+    fn fixture_ids_classify_as_intended() {
+        use droidsaw_common::GaugeClass;
+        assert_eq!(GaugeClass::of("SPLIT_KEY_MISMATCH"), GaugeClass::Cryptographic);
+        assert_eq!(GaugeClass::of("ENCRYPTED_ASSET"), GaugeClass::Representational);
+        assert_eq!(GaugeClass::of("DEX_TAINT_FLOW"), GaugeClass::Semantic);
+    }
+
+    #[test]
+    fn stratify_buckets_by_gauge_class() {
+        let strata = AuditEnvelope::stratify_by_gauge(&mixed_gauge_findings());
+
+        // Critical Cryptographic lands in signing_facts, NOT actionable.
+        assert_eq!(
+            strata.signing_facts.get("Critical").copied(),
+            Some(1),
+            "Critical SPLIT_KEY_MISMATCH must bucket into signing_facts",
+        );
+        // The collapse that motivates the whole stratification: the flat
+        // severity_summary would show Critical=1, but zero of it is
+        // actionable — it is a signing fact, invariant under repackaging.
+        assert_eq!(
+            strata.actionable.get("Critical").copied(),
+            None,
+            "actionable Critical count must be 0 (signing fact does not inflate the actionable histogram)",
+        );
+
+        // High Representational lands in encoding_noise.
+        assert_eq!(
+            strata.encoding_noise.get("High").copied(),
+            Some(1),
+            "High ENCRYPTED_ASSET must bucket into encoding_noise",
+        );
+
+        // High Semantic lands in actionable.
+        assert_eq!(
+            strata.actionable.get("High").copied(),
+            Some(1),
+            "High DEX_TAINT_FLOW must bucket into actionable",
+        );
+        // …and nothing else leaked into actionable.
+        assert_eq!(strata.actionable.len(), 1, "actionable holds only the Semantic High");
+    }
+
+    #[test]
+    fn rank_top_findings_puts_semantic_first() {
+        let ranked = AuditEnvelope::rank_top_findings(&mixed_gauge_findings(), TOP_FINDINGS_CAP);
+        // All three are Critical/High, so all three project; the Semantic
+        // (actionable) finding must lead even though a Critical
+        // Cryptographic finding is present — Semantic-first beats severity.
+        assert_eq!(ranked.len(), 3, "all three Critical/High findings project");
+        assert_eq!(
+            ranked[0].get("id").and_then(|v| v.as_str()),
+            Some("DEX_TAINT_FLOW"),
+            "the Semantic finding must rank first, ahead of the Critical signing fact",
+        );
+    }
+
+    /// Sum-invariant: for every severity, the three strata buckets sum to the
+    /// flat `severity_summary` count — nothing is dropped by re-bucketing.
+    #[test]
+    fn strata_per_severity_sum_equals_flat_summary() {
+        let findings = mixed_gauge_findings();
+        let strata = AuditEnvelope::stratify_by_gauge(&findings);
+
+        // Build the flat severity_summary the same way both adapters do.
+        let mut flat = BTreeMap::<String, u64>::new();
+        for f in &findings {
+            *flat.entry(format!("{:?}", f.severity)).or_insert(0) += 1;
+        }
+
+        // Union of every severity key seen across flat + all three buckets.
+        let mut keys: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        keys.extend(flat.keys().cloned());
+        keys.extend(strata.actionable.keys().cloned());
+        keys.extend(strata.signing_facts.keys().cloned());
+        keys.extend(strata.encoding_noise.keys().cloned());
+
+        for sev in &keys {
+            let strata_sum = strata.actionable.get(sev).copied().unwrap_or(0)
+                + strata.signing_facts.get(sev).copied().unwrap_or(0)
+                + strata.encoding_noise.get(sev).copied().unwrap_or(0);
+            assert_eq!(
+                strata_sum,
+                flat.get(sev).copied().unwrap_or(0),
+                "per-severity strata total must equal flat severity_summary for {sev}",
+            );
+        }
+    }
+
+    /// Back-compat: an envelope serialized before `severity_by_gauge` existed
+    /// (no such key in the JSON) still deserializes, with the field defaulting
+    /// to an empty [`SeverityStrata`] via `#[serde(default)]`.
+    #[test]
+    fn old_schema_without_severity_by_gauge_deserializes() {
+        let old_json = serde_json::json!({
+            "schema_version": 1,
+            "findings": [],
+            "finding_count": 0,
+            "findings_emitted": 0,
+            "taint_flow_count": 0,
+            "severity_summary": {"High": 2},
+            "top_findings": [],
+            "truncated": false,
+            "meta": {
+                "count": 0,
+                "truncated": false,
+                "hint": "x",
+                "related": []
+            }
+        })
+        .to_string();
+
+        let env: AuditEnvelope =
+            serde_json::from_str(&old_json).expect("old-schema JSON must still deserialize");
+        assert_eq!(env.severity_by_gauge, SeverityStrata::default());
+        assert!(env.severity_by_gauge.actionable.is_empty());
+        assert!(env.severity_by_gauge.signing_facts.is_empty());
+        assert!(env.severity_by_gauge.encoding_noise.is_empty());
+        // The pre-existing fields still parse.
+        assert_eq!(env.severity_summary.get("High").copied(), Some(2));
     }
 }
