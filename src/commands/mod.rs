@@ -4457,6 +4457,13 @@ pub(super) fn collect_apk_findings(ctx: &CrossLayerContext, entropy_threshold: f
         Vec<Finding>,
         Vec<analysis::cross_layer_stitch::DexBridgeStitchPayload>,
     );
+    // Native-method set per DEX, computed ONCE here. collect_native_methods_per_dex
+    // re-parses every class_data in the APK; it is loop-invariant across the
+    // method tasks, so it is hoisted above the par_iter and threaded by shared
+    // reference into each run_interprocedural / _bridge call. Computing it inside
+    // the per-task closure is O(tasks × class_data) and hangs large multidex apps.
+    let native_methods_per_dex =
+        analysis::dex_taint::collect_native_methods_per_dex(&ctx.dex, &dex_data_vecs);
     let task_outputs: Vec<DexTaskOut> = method_tasks
         .par_iter()
         .map(|&(i, m_idx, code_off)| {
@@ -4494,6 +4501,7 @@ pub(super) fn collect_apk_findings(ctx: &CrossLayerContext, entropy_threshold: f
                 &ssa,
                 droidsaw_common::finding::Layer::Dex,
                 std::collections::BTreeMap::new(),
+                &native_methods_per_dex,
                 4,
             );
             for mut tf in result.findings {
@@ -4564,6 +4572,7 @@ pub(super) fn collect_apk_findings(ctx: &CrossLayerContext, entropy_threshold: f
                             droidsaw_common::finding::Layer::Dex,
                             seeds,
                             seed_positions,
+                            &native_methods_per_dex,
                             4,
                         );
                     // Collect bridge findings as typed payloads for

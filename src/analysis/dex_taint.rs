@@ -365,10 +365,13 @@ pub fn collect_native_methods(dex: &DexFile, raw: &[u8]) -> BTreeSet<MethodIdx> 
 
 /// Pre-compute [`collect_native_methods`] for every DEX in `dex_files`,
 /// returning a `Vec<BTreeSet<MethodIdx>>` index-aligned with `dex_files`.
-/// Computed once at `run_interprocedural` / `run_interprocedural_bridge`
-/// entry and threaded into [`Self::interproc_inner`], so the recursive
-/// per-callee walks can gate-check via `.contains(&m_idx)` in O(log N)
-/// without re-parsing class_data per call site.
+/// The caller computes this once, above its per-method loop, and threads
+/// the slice through `run_interprocedural` / `run_interprocedural_bridge`
+/// into [`Self::interproc_inner`]. It re-parses every class_data in the
+/// APK, so it must stay hoisted out of the per-source loop: calling it
+/// per source is O(sources × class_data) and hangs large multidex apps.
+/// The recursive per-callee walks gate-check via `.contains(&m_idx)` in
+/// O(log N) against the precomputed set.
 ///
 /// `dex_data` is index-aligned with `dex_files`; on a length mismatch
 /// the missing-tail DEXes contribute empty sets (treated as "no native
@@ -920,7 +923,7 @@ impl DexTaintAnalysis {
     ///
     /// Seeds carry `(TaintSource, Option<u32>)` — see `seeds_from_sources` for
     /// the bridge-seeding convenience constructor.
-    #[allow(clippy::too_many_arguments, reason = "Eight-arg signature: the ordering (dex set, data, analysis, current dex, SSA body, layer, seeds, depth) mirrors `interproc_inner`'s recursive contract and collapsing it into a context struct would force callers to name intermediate bindings.")]
+    #[allow(clippy::too_many_arguments, reason = "Nine-arg signature: the ordering (dex set, data, analysis, current dex, SSA body, layer, seeds, native-methods set, depth) mirrors `interproc_inner`'s recursive contract and collapsing it into a context struct would force callers to name intermediate bindings.")]
     pub fn run_interprocedural(
         dex_files: &[DexFile],
         dex_data: &[&[u8]],
@@ -929,16 +932,16 @@ impl DexTaintAnalysis {
         ssa: &SsaBody,
         layer: Layer,
         seeds: BTreeMap<VarId, (TaintSource, Option<u32>)>,
+        native_methods_per_dex: &[BTreeSet<MethodIdx>],
         depth: u8,
     ) -> Self {
         let mut visited: BTreeSet<(usize, MethodIdx)> = BTreeSet::new();
         let mut build_cache: BuildCache = AHashMap::default();
         let empty_seed_positions: BTreeMap<VarId, u8> = BTreeMap::new();
-        let native_methods_per_dex = collect_native_methods_per_dex(dex_files, dex_data);
         let (findings, _, corrupted_methods_skipped, _) = Self::interproc_inner(
             dex_files, dex_data, class_analysis, current_dex,
             ssa, layer, seeds, &empty_seed_positions,
-            &native_methods_per_dex,
+            native_methods_per_dex,
             depth, &mut visited, &mut build_cache,
         );
         Self {
@@ -966,7 +969,7 @@ impl DexTaintAnalysis {
     /// recursion into callees get empty sets (the seed-position tag is
     /// not threaded through the recursive call; downstream analysis
     /// handles empty intersections sensibly).
-    #[allow(clippy::too_many_arguments, reason = "Nine-arg signature mirrors run_interprocedural plus seed_positions. Collapsing into a context struct would force callers to name intermediate bindings.")]
+    #[allow(clippy::too_many_arguments, reason = "Ten-arg signature mirrors run_interprocedural plus seed_positions. Collapsing into a context struct would force callers to name intermediate bindings.")]
     pub fn run_interprocedural_bridge(
         dex_files: &[DexFile],
         dex_data: &[&[u8]],
@@ -976,16 +979,16 @@ impl DexTaintAnalysis {
         layer: Layer,
         seeds: BTreeMap<VarId, (TaintSource, Option<u32>)>,
         seed_positions: BTreeMap<VarId, u8>,
+        native_methods_per_dex: &[BTreeSet<MethodIdx>],
         depth: u8,
     ) -> Self {
         let mut visited: BTreeSet<(usize, MethodIdx)> = BTreeSet::new();
         let mut build_cache: BuildCache = AHashMap::default();
-        let native_methods_per_dex = collect_native_methods_per_dex(dex_files, dex_data);
         let (findings, _, corrupted_methods_skipped, bridge_sink_reachable_positions) =
             Self::interproc_inner(
                 dex_files, dex_data, class_analysis, current_dex,
                 ssa, layer, seeds, &seed_positions,
-                &native_methods_per_dex,
+                native_methods_per_dex,
                 depth,
                 &mut visited, &mut build_cache,
             );
