@@ -4464,6 +4464,11 @@ pub(super) fn collect_apk_findings(ctx: &CrossLayerContext, entropy_threshold: f
     // the per-task closure is O(tasks × class_data) and hangs large multidex apps.
     let native_methods_per_dex =
         analysis::dex_taint::collect_native_methods_per_dex(&ctx.dex, &dex_data_vecs);
+    // App's own manifest package, loop-invariant, for the FilePathTraversal
+    // first-party severity tier (threaded into taint_finding_to_finding). `Copy`
+    // Option<&str> captures cleanly into the rayon closure.
+    let app_package: Option<String> = manifest_id(ctx).0;
+    let app_pkg: Option<&str> = app_package.as_deref();
     let task_outputs: Vec<DexTaskOut> = method_tasks
         .par_iter()
         .map(|&(i, m_idx, code_off)| {
@@ -4517,7 +4522,7 @@ pub(super) fn collect_apk_findings(ctx: &CrossLayerContext, entropy_threshold: f
                         "{}{}", key.name, key.proto
                     ));
                 }
-                out.push(taint_finding_to_finding(&tf));
+                out.push(taint_finding_to_finding(&tf, app_pkg));
             }
 
             // Bridge taint: seed every @ReactMethod param on every bridge
@@ -4719,8 +4724,55 @@ pub(super) fn collect_apk_findings(ctx: &CrossLayerContext, entropy_threshold: f
 
 // ── shared helpers ─────────────────────────────────────────────────
 
+/// Is `class_descriptor` under the app's own manifest package root? A
+/// self-comparison against the application id (reverse-domain root, first 3
+/// labels) — NOT a third-party SDK table, so it carries no encyclopedia data and
+/// is admissible in the detector. Returns `None` when the class or package is
+/// unknown (locality undeterminable); `Some(false)` means a bundled-library /
+/// framework / obfuscated class that is not the app's own code.
+fn is_first_party_class(class_descriptor: Option<&str>, app_package: Option<&str>) -> Option<bool> {
+    let class = class_descriptor?;
+    let pkg = app_package?;
+    if pkg.is_empty() {
+        return None;
+    }
+    // App root = first 3 reverse-domain labels (or all if fewer), Dalvik form:
+    // "com.app.foo.bar" -> "Lcom/app/foo". A class is first-party iff its
+    // descriptor begins with that root followed by '/'.
+    let root = pkg.split('.').take(3).collect::<Vec<_>>().join("/");
+    if root.is_empty() {
+        return None;
+    }
+    let prefix = format!("L{root}/");
+    Some(class.trim_start_matches('[').starts_with(&prefix))
+}
+
+/// Tier a `FilePathTraversal` (CWE-22) finding by source-trust + first-party
+/// locality. Cross-boundary sources (Intent extra / network response) are the
+/// genuine attacker-controlled-path cases and stay Medium regardless of
+/// locality. An app-internal or ambiguous source (own SharedPreferences, a
+/// Cursor/content-URI read, a file/stream read, on-device input) landing in
+/// non-first-party code (a bundled library / obfuscated class) drops to Low —
+/// that is the library content-URI path-resolution pattern (Glide/Fresco/...)
+/// the app developer cannot act on. First-party code, or an undeterminable
+/// locality, stays Medium (do not demote on missing data).
+fn file_path_traversal_severity(
+    source: &analysis::dex_taint::TaintSource,
+    class_descriptor: Option<&str>,
+    app_package: Option<&str>,
+) -> Severity {
+    use analysis::dex_taint::TaintSource;
+    match source {
+        TaintSource::IntentExtra { .. } | TaintSource::NetworkResponse { .. } => Severity::Medium,
+        _ => match is_first_party_class(class_descriptor, app_package) {
+            Some(false) => Severity::Low,
+            _ => Severity::Medium,
+        },
+    }
+}
+
 /// Convert a `TaintFinding` to a `Finding` with appropriate severity and CWE.
-fn taint_finding_to_finding(tf: &analysis::dex_taint::TaintFinding) -> Finding {
+fn taint_finding_to_finding(tf: &analysis::dex_taint::TaintFinding, app_package: Option<&str>) -> Finding {
     use analysis::dex_taint::{TaintSink};
 
     // NativeMethod is the JNI-bridge minimum-tier sink — a tainted
@@ -4748,6 +4800,20 @@ fn taint_finding_to_finding(tf: &analysis::dex_taint::TaintFinding) -> Finding {
         TaintSink::NetworkFetch
         | TaintSink::HttpRequest { .. }          => ("DEX_TAINT_FLOW", Severity::Low,      Some(918)),
         _                                        => ("DEX_TAINT_FLOW", Severity::Low,      None),
+    };
+
+    // FilePathTraversal is tiered by source-trust + first-party locality (the
+    // match above gives the cross-boundary baseline; this refines it). CWE-22 is
+    // genuine path traversal, but a tainted PATH from an app-internal/ambiguous
+    // source landing in non-first-party (bundled-library / obfuscated) code is the
+    // content-URI path-resolution pattern (Glide/Fresco/etc.) the app developer
+    // cannot act on — drop it to Low. Cross-boundary sources and first-party code
+    // stay Medium. Other sinks are unaffected.
+    let severity = match &tf.sink {
+        TaintSink::FilePathTraversal { .. } => {
+            file_path_traversal_severity(&tf.source, tf.class_descriptor.as_deref(), app_package)
+        }
+        _ => severity,
     };
 
     let source_str = format!("{:?}", tf.source)
@@ -4997,8 +5063,75 @@ mod taint_factory_tests {
     }
 
     #[test]
+    fn file_path_traversal_cross_boundary_stays_medium() {
+        // Cross-boundary source = attacker can influence the path → Medium even in
+        // non-first-party / unknown locality (must never be demoted by locality).
+        assert_eq!(
+            file_path_traversal_severity(
+                &TaintSource::IntentExtra { key: String::new() },
+                Some("Lcom/bumptech/glide/Foo;"), Some("org.example.app")),
+            Severity::Medium
+        );
+        assert_eq!(
+            file_path_traversal_severity(
+                &TaintSource::NetworkResponse { endpoint: String::new() }, None, None),
+            Severity::Medium
+        );
+    }
+
+    #[test]
+    fn file_path_traversal_internal_in_library_drops_to_low() {
+        let pkg = Some("org.example.app");
+        // app-internal (own SharedPreferences) → bundled-library class → Low.
+        assert_eq!(
+            file_path_traversal_severity(
+                &TaintSource::SharedPreferencesRead { key: String::new() },
+                Some("Lcom/bumptech/glide/Foo;"), pkg),
+            Severity::Low
+        );
+        // ambiguous (content-URI read) → library class → Low (the dominant pattern).
+        assert_eq!(
+            file_path_traversal_severity(
+                &TaintSource::ContentProviderQuery { uri: String::new() },
+                Some("Lcom/facebook/imagepipeline/Bar;"), pkg),
+            Severity::Low
+        );
+    }
+
+    #[test]
+    fn file_path_traversal_first_party_stays_medium() {
+        // ambiguous source but first-party app code → Medium (the app's own path
+        // handling, which it can act on).
+        assert_eq!(
+            file_path_traversal_severity(
+                &TaintSource::ContentProviderQuery { uri: String::new() },
+                Some("Lorg/example/app/FileResolver;"), Some("org.example.app")),
+            Severity::Medium
+        );
+        // No package → locality undeterminable → keep Medium (no demote on missing data).
+        assert_eq!(
+            file_path_traversal_severity(
+                &TaintSource::ContentProviderQuery { uri: String::new() },
+                Some("Lcom/x/Y;"), None),
+            Severity::Medium
+        );
+    }
+
+    #[test]
+    fn is_first_party_class_reverse_domain_match() {
+        assert_eq!(is_first_party_class(Some("Lorg/example/app/Foo;"), Some("org.example.app")), Some(true));
+        assert_eq!(is_first_party_class(Some("Lorg/example/app/sub/Foo;"), Some("org.example.app.feature")), Some(true));
+        assert_eq!(is_first_party_class(Some("Lcom/bumptech/glide/Foo;"), Some("org.example.app")), Some(false));
+        // near-miss prefix must not false-match (com.app.thing vs com.apple)
+        assert_eq!(is_first_party_class(Some("Lcom/apple/Foo;"), Some("com.app.thing")), Some(false));
+        assert_eq!(is_first_party_class(None, Some("org.example.app")), None);
+        assert_eq!(is_first_party_class(Some("Lorg/example/app/Foo;"), None), None);
+        assert_eq!(is_first_party_class(Some("Lorg/example/app/Foo;"), Some("")), None);
+    }
+
+    #[test]
     fn taint_finding_to_finding_propagates_func_id() {
-        let f = taint_finding_to_finding(&synth_dex_tf(0x176d5));
+        let f = taint_finding_to_finding(&synth_dex_tf(0x176d5), None);
         assert_eq!(f.func_id, Some(0x176d5));
     }
 
@@ -5029,7 +5162,7 @@ mod taint_factory_tests {
             source_offset: Some(0x04),
             sink_offset: Some(0x1a),
         };
-        let f = taint_finding_to_finding(&tf);
+        let f = taint_finding_to_finding(&tf, None);
         let extra = f.extra.as_deref().unwrap_or("");
         let v: serde_json::Value = serde_json::from_str(extra).expect("extra must be valid JSON");
         assert_eq!(v["source_offset"], serde_json::json!(4));
@@ -5056,7 +5189,7 @@ mod taint_factory_tests {
             source_offset: Some(0x10),
             sink_offset: Some(0x20),
         };
-        let f = taint_finding_to_finding(&tf);
+        let f = taint_finding_to_finding(&tf, None);
         assert_eq!(f.id, "JNI_TAINTED_NATIVE_CALL");
         assert_eq!(f.severity, Severity::Medium);
         assert_eq!(f.cwe, Some(111));
@@ -5097,7 +5230,7 @@ mod taint_factory_tests {
             source_offset: Some(0x08),
             sink_offset: Some(0x2c),
         };
-        let f = taint_finding_to_finding(&tf);
+        let f = taint_finding_to_finding(&tf, None);
         let tmp = tempfile::NamedTempFile::new().expect("tempfile");
         write_findings_db(std::slice::from_ref(&f), tmp.path()).expect("write_findings_db");
         let n = write_taint_flows_db(std::slice::from_ref(&f), tmp.path())
