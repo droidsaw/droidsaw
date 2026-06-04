@@ -514,14 +514,13 @@ fn classify_sink(method_name: &str, class_desc: &str) -> Option<TaintSink> {
             Some(TaintSink::ReflectionInvoke { class: String::new() })
         }
 
-        // File write
-        "write" | "writeBytes" | "writeUTF" | "println"
-            if class_desc.contains("OutputStream")
-                || class_desc.contains("Writer")
-                || class_desc.contains("FileChannel") =>
-        {
-            Some(TaintSink::FileWrite { path_pattern: String::new() })
-        }
+        // NOTE: a tainted value reaching a stream/writer *data*-write
+        // (`write`/`writeBytes`/`println` on OutputStream/Writer/FileChannel)
+        // is NOT a sink here. That pattern is the read-then-write file-copy
+        // idiom — the taint is the DATA, never the path — so it does not
+        // substantiate CWE-22 (path traversal). Real path traversal is
+        // detected by `classify_path_sink` below, which fires only when the
+        // taint is in the PATH argument of a file-open call.
 
         // ContentProvider insert/update (data crossing component boundary)
         "insert" | "update" | "delete"
@@ -550,6 +549,82 @@ fn classify_sink(method_name: &str, class_desc: &str) -> Option<TaintSink> {
         }
 
         _ => None,
+    }
+}
+
+/// Recognize a file-OPEN operation and return the **logical argument positions**
+/// (0-based, receiver excluded) that carry the file PATH.
+///
+/// A tainted value in one of these positions means the attacker steers *where* a
+/// file is opened/written — CWE-22 path traversal. The caller gates the
+/// [`TaintSink::FilePathTraversal`] sink on the taint landing in exactly these
+/// positions, so the CWE-22 claim is substantiated (the path is tainted), not
+/// assumed from a mere read→write data flow (that data-side pattern is the
+/// benign file-copy idiom and is deliberately not a sink — see `classify_sink`).
+///
+/// Coverage is the write-side `java.io` / `java.nio.file` open surface. The path
+/// is conventionally the first argument; `new File(parent, child)` carries two.
+/// Trailing mode/append/charset/options arguments are deliberately excluded.
+/// Range-form invokes (`invoke-*/range`, >5 registers) never reach this function:
+/// the enclosing match arm at the two call sites admits only
+/// `InvokeVirtual`/`InvokeInterface`/`InvokeStatic`/`InvokeDirect`, so the
+/// caller's `matches!(insn.op, Opcode::InvokeStatic)` static-vs-non-static test
+/// is sound *because* the opcode set is pre-filtered upstream. TRAP: widening
+/// that arm to admit `invoke-static/range` (a distinct opcode) without also
+/// updating the static test would misclassify a ranged static call as
+/// non-static and shift the path-arg mapping by one — revisit both together.
+fn classify_path_sink(method_name: &str, class_desc: &str) -> Option<&'static [usize]> {
+    match method_name {
+        // `new File(path)` / `new File(parent, child)` — both segments are path.
+        "<init>" if class_desc == "Ljava/io/File;" => Some(&[0, 1]),
+        // Write-side stream/writer constructors — `new FileOutputStream(path[,
+        // append])`, `new FileWriter(path[, …])`, `new RandomAccessFile(path,
+        // mode)`, `new PrintWriter(path)`, … — path at arg 0; trailing
+        // mode/append/charset excluded.
+        "<init>"
+            if class_desc == "Ljava/io/FileOutputStream;"
+                || class_desc == "Ljava/io/FileWriter;"
+                || class_desc == "Ljava/io/RandomAccessFile;"
+                || class_desc == "Ljava/io/PrintWriter;"
+                || class_desc == "Ljava/io/PrintStream;" =>
+        {
+            Some(&[0])
+        }
+        // java.nio.file write-side static APIs — `Files.write(path, …)`,
+        // `Files.newOutputStream(path, …)`, `Files.createFile(path)`, … — path
+        // at arg 0, data/options follow.
+        "write" | "newOutputStream" | "newBufferedWriter" | "createFile"
+        | "createDirectories"
+            if class_desc == "Ljava/nio/file/Files;" =>
+        {
+            Some(&[0])
+        }
+        // `Paths.get(first, …)` (static) and `path.resolve(child)` (instance) —
+        // the attacker-steered path segment is logical arg 0.
+        "get" if class_desc == "Ljava/nio/file/Paths;" => Some(&[0]),
+        "resolve" | "resolveSibling" if class_desc == "Ljava/nio/file/Path;" => Some(&[0]),
+        _ => None,
+    }
+}
+
+/// Map an invoke operand's index in `ssa_insn.uses` to its **logical argument
+/// position** (0-based, receiver excluded). `InvokeStatic` has no receiver, so
+/// the use index *is* the argument position; every other invoke form carries the
+/// receiver at `uses[0]`, so the argument position is one less. Returns `None`
+/// for the receiver slot of a non-static call (it is not a logical argument).
+///
+/// INVARIANT (load-bearing): `uses` is one entry per Dalvik *register slot*, not
+/// per logical argument. A wide argument (`long`/`double`) occupies two adjacent
+/// slots, so this slot→argument mapping is exact only when no wide argument
+/// precedes the position of interest. Every path argument in `classify_path_sink`
+/// is logical position 0, preceded only by reference args (`File`/`Path`/`String`
+/// receiver-or-none) — never a wide. A future path-sink whose path follows a
+/// `long`/`double` argument would break this and must widen the mapping first.
+fn logical_arg_index(is_static: bool, use_idx: usize) -> Option<usize> {
+    if is_static {
+        Some(use_idx)
+    } else {
+        use_idx.checked_sub(1)
     }
 }
 
@@ -670,6 +745,41 @@ impl DexTaintAnalysis {
                                                 // once it resolves the containing method via
                                                 // method_key_for_idx — they are not available
                                                 // inside the per-instruction walker.
+                                                class_descriptor: None,
+                                                method_signature: None,
+                                                source_offset: *src_addr,
+                                                sink_offset: Some(insn.addr),
+                                            });
+                                        }
+                                    }
+                                }
+
+                                // Path-traversal sink: fire ONLY when the taint
+                                // is in a PATH argument of a file-open call, so
+                                // CWE-22 is substantiated, not assumed. `uses` is
+                                // [receiver?, arg0, arg1, …]; InvokeStatic has no
+                                // receiver, so logical arg index = use index
+                                // (non-static drops the leading receiver slot).
+                                if let Some(path_positions) =
+                                    classify_path_sink(&method_name, &class_desc)
+                                {
+                                    let is_static = matches!(insn.op, Opcode::InvokeStatic);
+                                    for (use_idx, use_var) in ssa_insn.uses.iter().enumerate() {
+                                        let Some(logical) = logical_arg_index(is_static, use_idx)
+                                        else {
+                                            continue;
+                                        };
+                                        if !path_positions.contains(&logical) {
+                                            continue;
+                                        }
+                                        if let Some((source, src_addr)) = taints.get(use_var) {
+                                            findings.push(TaintFinding {
+                                                source: source.clone(),
+                                                sink: TaintSink::FilePathTraversal {
+                                                    path_pattern: String::new(),
+                                                },
+                                                layer,
+                                                func_id: m_idx.0,
                                                 class_descriptor: None,
                                                 method_signature: None,
                                                 source_offset: *src_addr,
@@ -1197,6 +1307,49 @@ impl DexTaintAnalysis {
                                     }
                                 }
 
+                                // Path-traversal sink: fire ONLY when the taint is
+                                // in a PATH argument of a file-open call, so CWE-22
+                                // is substantiated, not assumed. `uses` is
+                                // [receiver?, arg0, …]; InvokeStatic has no receiver,
+                                // so logical arg index = use index (non-static drops
+                                // the leading receiver slot).
+                                if let Some(path_positions) =
+                                    classify_path_sink(&method_name, &class_desc)
+                                {
+                                    let is_static = matches!(insn.op, Opcode::InvokeStatic);
+                                    for (use_idx, use_var) in ssa_insn.uses.iter().enumerate() {
+                                        let Some(logical) = logical_arg_index(is_static, use_idx)
+                                        else {
+                                            continue;
+                                        };
+                                        if !path_positions.contains(&logical) {
+                                            continue;
+                                        }
+                                        if let Some((source, src_addr)) = taints.get(use_var) {
+                                            let positions: BTreeSet<usize> = seed_reach
+                                                .get(use_var)
+                                                .map(|reach| reach
+                                                    .iter()
+                                                    .filter_map(|v| seed_positions.get(v).map(|&p| p as usize))
+                                                    .collect())
+                                                .unwrap_or_default();
+                                            let finding = TaintFinding {
+                                                source: source.clone(),
+                                                sink: TaintSink::FilePathTraversal {
+                                                    path_pattern: String::new(),
+                                                },
+                                                layer,
+                                                func_id: m_idx.0,
+                                                class_descriptor: None,
+                                                method_signature: None,
+                                                source_offset: *src_addr,
+                                                sink_offset: Some(insn.addr),
+                                            };
+                                            all_findings.push((finding, positions));
+                                        }
+                                    }
+                                }
+
                                 // Source classification: invoke opcodes have def=None
                                 // in the SSA (no dst register), so taint from library
                                 // calls must flow through pending_return_taint →
@@ -1366,6 +1519,89 @@ impl DexTaintAnalysis {
         let (findings, positions): (Vec<TaintFinding>, Vec<BTreeSet<usize>>) =
             all_findings.into_iter().unzip();
         (findings, return_taint, corrupted_methods_skipped, positions)
+    }
+}
+
+#[cfg(test)]
+mod path_sink_tests {
+    //! Unit coverage for the FileRead→FileWrite precision fix: the
+    //! `FileWrite` data-write sink is retired (it mislabeled the benign
+    //! read-then-write file-copy idiom as CWE-22), and `classify_path_sink` +
+    //! `logical_arg_index` substantiate CWE-22 only when the taint reaches the
+    //! PATH argument of a file-open call. The end-to-end behaviour on real
+    //! bytecode is validated by the corpus re-sweep (the `FileWrite` Medium
+    //! population must drop to ~0 and `FilePathTraversal` must appear).
+
+    use super::*;
+
+    #[test]
+    fn data_write_methods_are_no_longer_a_sink() {
+        // The retired data-write firings: `write`/`writeBytes`/`println` on a
+        // stream/writer carry the DATA, not a path — not CWE-22, not a sink.
+        for (m, c) in [
+            ("write", "Ljava/io/FileOutputStream;"),
+            ("write", "Ljava/io/OutputStream;"),
+            ("writeBytes", "Ljava/io/DataOutputStream;"),
+            ("writeUTF", "Ljava/io/DataOutputStream;"),
+            ("println", "Ljava/io/PrintWriter;"),
+            ("write", "Ljava/io/BufferedWriter;"),
+        ] {
+            assert!(
+                classify_sink(m, c).is_none(),
+                "{m} on {c} must not be a sink (retired data-write firing)"
+            );
+        }
+    }
+
+    #[test]
+    fn file_open_calls_are_path_sinks_with_correct_positions() {
+        // `new File(path)` / `new File(parent, child)` — both segments are path.
+        assert_eq!(classify_path_sink("<init>", "Ljava/io/File;"), Some(&[0, 1][..]));
+        // Write-side stream/writer ctors — path at arg 0, trailing mode excluded.
+        for c in [
+            "Ljava/io/FileOutputStream;",
+            "Ljava/io/FileWriter;",
+            "Ljava/io/RandomAccessFile;",
+            "Ljava/io/PrintWriter;",
+            "Ljava/io/PrintStream;",
+        ] {
+            assert_eq!(classify_path_sink("<init>", c), Some(&[0][..]), "ctor {c}");
+        }
+        // java.nio.file write-side static APIs + Paths.get / Path.resolve.
+        for m in ["write", "newOutputStream", "newBufferedWriter", "createFile", "createDirectories"] {
+            assert_eq!(
+                classify_path_sink(m, "Ljava/nio/file/Files;"),
+                Some(&[0][..]),
+                "Files.{m}"
+            );
+        }
+        assert_eq!(classify_path_sink("get", "Ljava/nio/file/Paths;"), Some(&[0][..]));
+        assert_eq!(classify_path_sink("resolve", "Ljava/nio/file/Path;"), Some(&[0][..]));
+        assert_eq!(classify_path_sink("resolveSibling", "Ljava/nio/file/Path;"), Some(&[0][..]));
+    }
+
+    #[test]
+    fn non_file_open_calls_are_not_path_sinks() {
+        // Data-write methods and unrelated calls are not path sinks.
+        assert_eq!(classify_path_sink("write", "Ljava/io/FileOutputStream;"), None);
+        assert_eq!(classify_path_sink("println", "Ljava/io/PrintWriter;"), None);
+        // `<init>` on a non-file class is not a path sink.
+        assert_eq!(classify_path_sink("<init>", "Ljava/lang/StringBuilder;"), None);
+        // `get` on a non-Paths class is not a path sink (HashMap.get, etc.).
+        assert_eq!(classify_path_sink("get", "Ljava/util/HashMap;"), None);
+    }
+
+    #[test]
+    fn logical_arg_index_maps_invoke_kinds_correctly() {
+        // Static: no receiver — use index IS the argument position. So
+        // `Files.write(path, data)` has path at uses[0] → logical 0.
+        assert_eq!(logical_arg_index(true, 0), Some(0));
+        assert_eq!(logical_arg_index(true, 1), Some(1));
+        // Non-static / <init>: receiver at uses[0] (logical None), args shift by
+        // one. So `new File(path)` has path at uses[1] → logical 0.
+        assert_eq!(logical_arg_index(false, 0), None, "receiver slot is not an argument");
+        assert_eq!(logical_arg_index(false, 1), Some(0), "first real arg");
+        assert_eq!(logical_arg_index(false, 2), Some(1), "second real arg");
     }
 }
 

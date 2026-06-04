@@ -4735,6 +4735,12 @@ fn taint_finding_to_finding(tf: &analysis::dex_taint::TaintFinding) -> Finding {
         TaintSink::WebViewLoadUrl                => ("DEX_TAINT_FLOW", Severity::High,     Some(79)),
         TaintSink::LogOutput                     => ("DEX_TAINT_FLOW", Severity::Medium,   Some(532)),
         TaintSink::ReflectionInvoke { .. }       => ("DEX_TAINT_FLOW", Severity::Medium,   Some(470)),
+        // CWE-22 path traversal — substantiated: the taint reached the PATH arg
+        // of a file-open call (classify_path_sink). The retired FileWrite
+        // (data-write) sink below is no longer emitted by the DEX walker — it was
+        // the benign read-then-write file-copy idiom mislabeled as CWE-22 — and
+        // its arm stays only for any non-DEX producer.
+        TaintSink::FilePathTraversal { .. }      => ("DEX_TAINT_FLOW", Severity::Medium,   Some(22)),
         TaintSink::FileWrite { .. }              => ("DEX_TAINT_FLOW", Severity::Medium,   Some(22)),
         TaintSink::ContentProviderInsert { .. }  => ("DEX_TAINT_FLOW", Severity::Medium,   Some(862)),
         TaintSink::NativeModuleArg { .. }        => ("DEX_TAINT_FLOW", Severity::Medium,   Some(20)),
@@ -4824,6 +4830,8 @@ fn bridge_taint_to_finding(tf: &analysis::dex_taint::TaintFinding, js_method: &s
         TaintSink::WebViewLoadUrl                => (Severity::High,     Some(79)),
         TaintSink::LogOutput                     => (Severity::Medium,   Some(532)),
         TaintSink::ReflectionInvoke { .. }       => (Severity::High,     Some(470)),
+        // JS-controlled value steering a file PATH — substantiated CWE-22.
+        TaintSink::FilePathTraversal { .. }      => (Severity::High,     Some(22)),
         TaintSink::FileWrite { .. }              => (Severity::High,     Some(22)),
         TaintSink::ContentProviderInsert { .. }  => (Severity::Medium,   Some(862)),
         TaintSink::NativeModuleArg { .. }        => (Severity::Medium,   Some(20)),
