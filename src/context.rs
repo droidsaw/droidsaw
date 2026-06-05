@@ -289,16 +289,27 @@ impl CrossLayerContext {
             });
         }
 
-        if header[..4] != Self::ZIP_MAGIC {
-            anyhow::bail!(
-                "unrecognized input: file begins with {:02x} {:02x} {:02x} {:02x}; \
-                 expected APK / AAB / XAPK (PK\\x03\\x04), raw HBC (c6 1f bc 03 c1 03 19 1f), \
-                 or raw DEX (64 65 78 0a 'dex\\n')",
-                header[0], header[1], header[2], header[3],
-            );
-        }
-
-        let apk = Apk::parse(path)?;
+        // Non-PK leading magic is NOT an early reject. Android's libziparchive is
+        // EOCD-anchored: it installs a file with forged leading bytes as long as the
+        // central directory is valid (polymock / Janus content-type evasion). Mirror
+        // that — attempt the EOCD-anchored APK parse; a forged-magic-but-valid-zip
+        // parses and `Apk::parse` emits APK_ZIP_LEADING_NON_ZIP_BYTES. Only when the
+        // parse also fails is the input truly unrecognized, and the leading bytes
+        // weren't a ZIP signature, do we surface the format error.
+        let apk = match Apk::parse(path) {
+            Ok(apk) => apk,
+            Err(e) => {
+                if header[..4] != Self::ZIP_MAGIC {
+                    anyhow::bail!(
+                        "unrecognized input: file begins with {:02x} {:02x} {:02x} {:02x}; \
+                         expected APK / AAB / XAPK (PK\\x03\\x04), raw HBC (c6 1f bc 03 c1 03 19 1f), \
+                         or raw DEX (64 65 78 0a 'dex\\n')",
+                        header[0], header[1], header[2], header[3],
+                    );
+                }
+                return Err(e.into());
+            }
+        };
 
         // Reorder: parse first, then drain unconditionally, then propagate
         // Err. Closes the parser-emit-then-Err leak shape.
@@ -363,13 +374,12 @@ impl CrossLayerContext {
             return Self::parse(path, budget);
         }
 
+        // Non-PK leading magic: a content-type-disguised APK (polymock / Janus) has
+        // no `split_config.*` siblings, so split discovery is meaningless. Delegate
+        // to `Self::parse`, which attempts the EOCD-anchored parse and emits
+        // APK_ZIP_LEADING_NON_ZIP_BYTES, or bails as unrecognized if the parse fails.
         if header[..4] != Self::ZIP_MAGIC {
-            anyhow::bail!(
-                "unrecognized input: file begins with {:02x} {:02x} {:02x} {:02x}; \
-                 expected APK / AAB / XAPK (PK\\x03\\x04), raw HBC (c6 1f bc 03 c1 03 19 1f), \
-                 or raw DEX (64 65 78 0a 'dex\\n')",
-                header[0], header[1], header[2], header[3],
-            );
+            return Self::parse(path, budget);
         }
 
         // APK path: optionally discover splits.
