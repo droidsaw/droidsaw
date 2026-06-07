@@ -261,10 +261,11 @@ pub enum DexCommands {
         /// Regex filter over class->method.
         #[arg(short, long)]
         search: Option<String>,
-        /// Enumerate the implementation set (methods with attached
-        /// `code_item`) instead of the per-DEX `method_ids` reference
-        /// table. Use for apples-to-apples comparison against tools
-        /// that report the implementation surface (e.g. `dexdump -d`).
+        /// Enumerate the defined-method set (all entries in each class's
+        /// `class_data_item`) instead of the per-DEX `method_ids` reference
+        /// table. Includes abstract and native declarations (which have no
+        /// `code_item` but are declared on the class). Use for apples-to-apples
+        /// comparison against tools that report the declaration surface (e.g. jadx).
         #[arg(long)]
         implementations: bool,
     },
@@ -2539,12 +2540,10 @@ pub fn dex_methods(
     for (i, dex) in ctx.dex.iter().enumerate() {
         let layer = format!("dex{}", i + 1);
         if implementations {
-            // Implementation-set view: iterate each class's
-            // direct_methods + virtual_methods and emit only those
-            // with a non-zero `code_off` (i.e. an attached code_item).
-            // This is the dual surface to `dex.methods` (the
-            // `method_ids` reference table); analogous to `dexdump -d`'s
-            // method-body enumeration.
+            // Defined-method view: iterate each class's direct_methods +
+            // virtual_methods (class_data_item membership). This is the
+            // dual surface to `dex.methods` (the `method_ids` reference
+            // table) and is comparable to jadx's declaration count.
             for (class_defs_idx, cd_def) in dex.class_defs.iter().enumerate() {
                 // Shadow gate: duplicate-class_idx rows share their
                 // class_data_off in the canonical case; without this
@@ -2557,9 +2556,6 @@ pub fn dex_methods(
                     continue;
                 };
                 for em in cd.direct_methods.iter().chain(cd.virtual_methods.iter()) {
-                    if em.code_off == 0 {
-                        continue;
-                    }
                     let Some(m) = dex.methods.get(em.method_idx.0 as usize) else {
                         continue;
                     };
@@ -2614,7 +2610,7 @@ pub fn dex_methods(
     }
     let count = methods.len();
     let hint = if implementations {
-        "implementations view: code-bearing methods only (compare against `dexdump -d`)"
+        "implementations view: declared methods via class_data_item (includes abstract/native; compare against jadx)"
     } else {
         "use `droidsaw xrefs -s <name>` to find string references to a method"
     };
