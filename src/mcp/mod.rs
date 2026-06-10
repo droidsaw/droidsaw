@@ -1967,6 +1967,11 @@ layers discovered (hbc/dex). Must be called first.")]
         let summary = serde_json::json!({
             "path": params.path,
             "hbc_present": ctx.hbc.is_some(),
+            // Honest layer state for the agent: a bundle the container
+            // carried but droidsaw could not parse. `null` when the
+            // bundle parsed or none exists; hbc-targeted tools on this
+            // session will return this typed error.
+            "hbc_parse_error": ctx.hbc_parse_error.as_ref().map(|f| f.message()),
             "dex_count": ctx.dex.len(),
         });
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());

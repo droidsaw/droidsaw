@@ -11,6 +11,9 @@ use super::meta;
 /// (full P5 APK diff is queued as a separate task).
 #[allow(clippy::arithmetic_side_effects, clippy::as_conversions, reason = "string_count/function_count `as i64` widens u32→i64; diff bounded by |u32::MAX − 0| < i64::MAX/2; no overflow path.")]
 pub fn diff(ctx: &CrossLayerContext, new_path: &std::path::Path) -> anyhow::Result<Value> {
+    // Present-but-unparseable bundle on the old side: surface the
+    // recorded typed parse error rather than "no Hermes bytecode".
+    ctx.ensure_hbc_parsed()?;
     let old_owned = ctx
         .hbc
         .as_ref()
@@ -24,6 +27,10 @@ pub fn diff(ctx: &CrossLayerContext, new_path: &std::path::Path) -> anyhow::Resu
     let new_ctx = droidsaw_common::diag::with_input_hash(&new_hash, || {
         CrossLayerContext::parse(new_path, None)
     })?;
+    // Same containment shape for the new side: its APK parse now
+    // succeeds with a broken optional bundle, so re-surface the
+    // recorded typed error here where the hbc layer is required.
+    new_ctx.ensure_hbc_parsed()?;
     let new_owned = new_ctx
         .hbc
         .as_ref()

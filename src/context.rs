@@ -52,6 +52,52 @@ impl HbcOwned {
     }
 }
 
+/// Recorded parse failure for an optionally-discovered Hermes bundle.
+///
+/// When an APK carries `assets/index.android.bundle` (or another
+/// recognized HBC asset) that `HbcOwned::parse` rejects, the failure is
+/// stored here instead of aborting the whole context — the dex/apk
+/// layers stay serviceable. The inner `anyhow::Error` is kept intact
+/// (Arc-shared) so re-surfacing it through an hbc-targeted command
+/// preserves the concrete `HermesError` in the chain, which
+/// `error::classify()` downcasts without substring matching.
+#[derive(Debug, Clone)]
+pub struct HbcParseFailure {
+    error: std::sync::Arc<anyhow::Error>,
+}
+
+impl HbcParseFailure {
+    fn new(error: anyhow::Error) -> Self {
+        Self { error: std::sync::Arc::new(error) }
+    }
+
+    /// Full failure message including the inner error chain
+    /// (`{:#}`-formatted), without the "present but unparseable"
+    /// prefix — callers add their own framing.
+    pub fn message(&self) -> String {
+        format!("{:#}", self.error)
+    }
+
+    /// Build a fresh `anyhow::Error` that carries this failure (and,
+    /// transitively, the original `HermesError`) in its source chain.
+    pub fn to_error(&self) -> anyhow::Error {
+        anyhow::Error::new(self.clone())
+    }
+}
+
+impl std::fmt::Display for HbcParseFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Hermes bundle present in target but unparseable")
+    }
+}
+
+impl std::error::Error for HbcParseFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        // `&anyhow::Error` → `&(dyn Error + Send + Sync)` → coerce.
+        Some(self.error.as_ref().as_ref())
+    }
+}
+
 pub struct CrossLayerContext {
     /// Input file path the context was loaded from. Mirrors `apk.path`
     /// when an APK was parsed; set independently for raw HBC inputs so
@@ -65,6 +111,16 @@ pub struct CrossLayerContext {
     /// variants, `decompile`, etc.) read `hbc` / `dex` directly.
     pub apk: Option<Apk>,
     pub hbc: Option<HbcOwned>,
+    /// Parse failure for an APK's optionally-discovered Hermes bundle.
+    /// `Some` exactly when the container carried a bundle that
+    /// `HbcOwned::parse` rejected (then `hbc` is `None` and the dex/apk
+    /// layers still serve). Always `None` for raw `.hbc` inputs — an
+    /// explicitly-targeted bundle failing to parse is a hard error at
+    /// [`Self::parse`], not recorded state. Surfaced by `info`
+    /// (`layers.hbc_parse_error`), the audit envelope
+    /// (`HBC_BUNDLE_UNPARSEABLE` finding), and every hbc-targeted
+    /// command via [`Self::require_hbc`] / [`Self::ensure_hbc_parsed`].
+    pub hbc_parse_error: Option<HbcParseFailure>,
     pub dex: Vec<DexFile>,
     /// Raw bytes of `dex[0]` when the input was a single standalone `.dex`
     /// file. `None` for APK/AAB inputs (those route raw bytes through
@@ -258,6 +314,7 @@ impl CrossLayerContext {
                 path: path.to_string_lossy().into_owned(),
                 apk: None,
                 hbc: Some(hbc),
+                hbc_parse_error: None,
                 dex: Vec::new(),
                 dex_direct_bytes: None,
                 loaded_split_names: Vec::new(),
@@ -281,6 +338,7 @@ impl CrossLayerContext {
                 path: path.to_string_lossy().into_owned(),
                 apk: None,
                 hbc: None,
+                hbc_parse_error: None,
                 dex: vec![dex],
                 dex_direct_bytes: Some(bytes),
                 loaded_split_names: Vec::new(),
@@ -311,14 +369,25 @@ impl CrossLayerContext {
             }
         };
 
-        // Reorder: parse first, then drain unconditionally, then propagate
-        // Err. Closes the parser-emit-then-Err leak shape.
+        // Reorder: parse first, then drain unconditionally, then record.
+        // Closes the parser-emit-then-Err leak shape.
         let hbc_result = apk
             .hbc
             .as_ref()
             .map(|data| HbcOwned::parse(data.clone(), budget.as_deref_mut()));
         let hermes_findings = Self::drain_hermes_findings();
-        let hbc = hbc_result.transpose()?;
+        // Contain, honestly: the bundle was discovered optionally (the
+        // user targeted the APK, not the bundle), so a bundle parse
+        // failure is recorded state — not a context abort that would
+        // take the healthy dex/apk layers down with it. Findings the
+        // failed parse emitted stay on the context: partial signal from
+        // a broken bundle belongs in the audit envelope. Budget already
+        // consumed by the failed parse is not refunded — the cap holds.
+        let (hbc, hbc_parse_error) = match hbc_result {
+            Some(Ok(h)) => (Some(h), None),
+            Some(Err(e)) => (None, Some(HbcParseFailure::new(e))),
+            None => (None, None),
+        };
 
         // `DexFile` is fully owned (no lifetime parameter) — it copies
         // everything out of the byte slice at parse time, so we can
@@ -333,6 +402,7 @@ impl CrossLayerContext {
             path: apk.path.clone(),
             apk: Some(apk),
             hbc,
+            hbc_parse_error,
             dex,
             dex_direct_bytes: None,
             loaded_split_names: Vec::new(),
@@ -403,13 +473,19 @@ impl CrossLayerContext {
             }
         };
 
-        // Drain BEFORE propagating Err (see Self::parse for rationale).
+        // Drain BEFORE recording the result (see Self::parse for
+        // rationale); optional-bundle parse failure is contained as
+        // recorded state, same as Self::parse.
         let hbc_result = apk
             .hbc
             .as_ref()
             .map(|data| HbcOwned::parse(data.clone(), budget.as_deref_mut()));
         let hermes_findings = Self::drain_hermes_findings();
-        let hbc = hbc_result.transpose()?;
+        let (hbc, hbc_parse_error) = match hbc_result {
+            Some(Ok(h)) => (Some(h), None),
+            Some(Err(e)) => (None, Some(HbcParseFailure::new(e))),
+            None => (None, None),
+        };
 
         let mut dex = Vec::new();
         for dex_entry in &apk.dex {
@@ -421,6 +497,7 @@ impl CrossLayerContext {
             path: apk.path.clone(),
             apk: Some(apk),
             hbc,
+            hbc_parse_error,
             dex,
             dex_direct_bytes: None,
             loaded_split_names: split_names,
@@ -439,6 +516,31 @@ impl CrossLayerContext {
                 "this command requires an APK / AAB / XAPK input; got raw bytecode (.hbc / .dex)"
             )
         })
+    }
+
+    /// Borrow the parsed HBC layer for an hbc-targeted operation, or
+    /// error. Distinguishes the two absent shapes honestly: a bundle
+    /// that was present but unparseable re-surfaces its recorded typed
+    /// parse error (the `HermesError` chain survives for
+    /// `error::classify()`); a target with no Hermes bytecode at all
+    /// keeps the established "no Hermes bytecode found" message.
+    pub fn require_hbc(&self) -> Result<&HbcOwned> {
+        if let Some(h) = self.hbc.as_ref() {
+            return Ok(h);
+        }
+        self.ensure_hbc_parsed()?;
+        Err(anyhow::anyhow!("no Hermes bytecode found in target"))
+    }
+
+    /// Error with the recorded typed parse failure when the input
+    /// carried a Hermes bundle that did not parse; `Ok(())` otherwise
+    /// (parsed fine, or no bundle at all). Guard for commands that
+    /// explicitly name the hbc layer but tolerate its absence.
+    pub fn ensure_hbc_parsed(&self) -> Result<()> {
+        match self.hbc_parse_error.as_ref() {
+            Some(failure) => Err(failure.to_error()),
+            None => Ok(()),
+        }
     }
 
     /// 16-hex hash of the input file at `path`, with a path-string-hash

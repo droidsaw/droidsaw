@@ -43,6 +43,7 @@ fn ctx_from_dex(bytes: Vec<u8>) -> CrossLayerContext {
         path: "fixture.dex".into(),
         apk: None,
         hbc: None,
+        hbc_parse_error: None,
         dex: vec![dex],
         dex_direct_bytes: Some(bytes),
         loaded_split_names: Vec::new(),

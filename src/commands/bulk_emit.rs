@@ -59,6 +59,10 @@ pub fn bulk_emit_to_dir(
     command_line: String,
 ) -> anyhow::Result<Value> {
     if ctx.hbc.is_none() && ctx.dex.is_empty() {
+        // Surface the recorded typed parse error for a present-but-
+        // unparseable bundle instead of claiming the target carries
+        // no bytecode at all.
+        ctx.ensure_hbc_parsed()?;
         bail!("no bytecode found in target");
     }
 
@@ -338,6 +342,16 @@ pub fn bulk_emit_to_dir(
     if let Some(h) = hbc_meta {
         layers.insert("hbc".to_string(), h);
     }
+    // Typed parse failure for a Hermes bundle the container carried but
+    // droidsaw could not parse — the same string `info` surfaces as
+    // `layers.hbc_parse_error`. `null` when the bundle parsed or no
+    // bundle exists; when set, no `hbc` layer entry is present and this
+    // field is the record that the artifact dir is blind to a bundle
+    // that is nevertheless in the APK.
+    layers.insert(
+        "hbc_parse_error".to_string(),
+        json!(ctx.hbc_parse_error.as_ref().map(|f| f.message())),
+    );
 
     // ── APK identity (manifest + signing) for cross-version reproducibility ─
     // Reverser comparing droidsaw runs across APK versions needs more than

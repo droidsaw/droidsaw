@@ -1612,6 +1612,7 @@ mod shadow_gate_tests {
             path: "test://dup-class".to_string(),
             apk: None,
             hbc: None,
+            hbc_parse_error: None,
             dex: vec![dex],
             dex_direct_bytes: None,
             loaded_split_names: Vec::new(),

@@ -129,6 +129,10 @@ pub fn decompile(
         }
     }
     if ctx.hbc.is_none() && ctx.dex.is_empty() {
+        // Surface the recorded typed parse error for a present-but-
+        // unparseable bundle instead of claiming the target carries
+        // no bytecode at all.
+        ctx.ensure_hbc_parsed()?;
         anyhow::bail!("no bytecode found in target");
     }
 
@@ -321,6 +325,9 @@ pub fn decompile_hbc_all_js_stream(
     let _drain_guard = crate::context::HermesFindingDrainGuard::install_discard();
 
     let Some(hbc_owned) = ctx.hbc.as_ref() else {
+        // Concatenated-JS emit names the hbc layer: a present-but-
+        // unparseable bundle surfaces its typed parse error.
+        ctx.ensure_hbc_parsed()?;
         anyhow::bail!(
             "no HBC payload in target; concatenated-JS emit requires Hermes bytecode"
         );

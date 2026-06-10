@@ -121,8 +121,28 @@ pub fn classify_decompile_target<'a>(
     let has_dex = !ctx.dex.is_empty();
     let has_hbc = ctx.hbc.is_some();
     match (has_dex, has_hbc) {
-        (false, false) => anyhow::bail!("no bytecode found in target"),
-        (true, false) => Ok(DecompileRoute::DexClass(target)),
+        (false, false) => {
+            // A present-but-unparseable bundle beats "no bytecode":
+            // surface the recorded typed parse error rather than
+            // claiming the target carries nothing.
+            ctx.ensure_hbc_parsed()?;
+            anyhow::bail!("no bytecode found in target")
+        }
+        (true, false) => {
+            // DEX-only namespace — unless an unparseable bundle is
+            // recorded AND the target is a bare numeric. Numeric
+            // targets address HBC function indices (the hybrid arm
+            // below routes them to `HbcFunction`), so a numeric here
+            // names the broken hbc layer: hard-error with the typed
+            // parse failure instead of running a doomed DEX class
+            // search. Digit-leading DEX class names are valid
+            // SimpleName and stay reachable via the `L<name>;`
+            // descriptor form or `--all`.
+            if target.parse::<u32>().is_ok() {
+                ctx.ensure_hbc_parsed()?;
+            }
+            Ok(DecompileRoute::DexClass(target))
+        }
         (false, true) => Ok(DecompileRoute::HbcFunction(target)),
         (true, true) => {
             // Hybrid input. Disambiguate by shape: numeric → HBC fid;
@@ -490,6 +510,12 @@ struct InfoJson {
 struct Layers {
     has_manifest: bool,
     hbc_present: bool,
+    /// Typed parse failure for a Hermes bundle the container carried
+    /// but droidsaw could not parse. `null` when the bundle parsed or
+    /// no bundle exists; when set, `hbc_present` is `false` (no parsed
+    /// HBC data is available) and this field is the honest record that
+    /// a bundle is nevertheless present in the APK.
+    hbc_parse_error: Option<String>,
     dex_count: usize,
     native_lib_abis: Vec<String>,
     hbc_version: Option<u32>,
@@ -524,6 +550,7 @@ pub fn info(ctx: &CrossLayerContext) -> anyhow::Result<Value> {
         layers: Layers {
             has_manifest: ctx.apk.as_ref().is_some_and(|a| a.manifest_raw.is_some()),
             hbc_present: ctx.hbc.is_some(),
+            hbc_parse_error: ctx.hbc_parse_error.as_ref().map(|f| f.message()),
             dex_count: ctx.dex.len(),
             native_lib_abis,
             hbc_version,
@@ -1432,10 +1459,7 @@ struct HbcFunctionEntry {
 }
 
 pub fn hbc_info(ctx: &CrossLayerContext) -> anyhow::Result<Value> {
-    let hbc_owned = ctx
-        .hbc
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("no Hermes bytecode found in target"))?;
+    let hbc_owned = ctx.require_hbc()?;
     let hbc = hbc_owned.hbc();
     Ok(json!({
         "hbc": HbcInfo {
@@ -1456,10 +1480,7 @@ pub fn hbc_functions(
     ctx: &CrossLayerContext,
     search: Option<&str>,
 ) -> anyhow::Result<Value> {
-    let hbc_owned = ctx
-        .hbc
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("no Hermes bytecode found in target"))?;
+    let hbc_owned = ctx.require_hbc()?;
     let hbc = hbc_owned.hbc();
     let re = search.map(regex::Regex::new).transpose()?;
     let mut functions: Vec<HbcFunctionEntry> = Vec::new();
@@ -1504,10 +1525,7 @@ pub fn hbc_functions(
 /// Native apps).
 #[allow(clippy::arithmetic_side_effects, clippy::as_conversions, reason = "`cjs_module_count as usize` is u32→usize widening; always safe.")]
 pub fn module_list(ctx: &CrossLayerContext) -> anyhow::Result<Value> {
-    let hbc_owned = ctx
-        .hbc
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("no Hermes bytecode found in target"))?;
+    let hbc_owned = ctx.require_hbc()?;
     let hbc = hbc_owned.hbc();
     let mut modules = Vec::with_capacity(hbc.cjs_module_count as usize);
     for i in 0..hbc.cjs_module_count {
@@ -1549,10 +1567,7 @@ pub fn module_list(ctx: &CrossLayerContext) -> anyhow::Result<Value> {
 // PROOF: DEX struct-field indices (m_idx.0, class_idx.0) widen u32→usize for
 #[allow(clippy::arithmetic_side_effects, clippy::as_conversions, reason = "DEX struct-field indices (m_idx.0, class_idx.0) widen u32→usize for bounds-checked `.get()`; `dex_idx + 1` is usize+1 bounded by Vec::len.")]
 pub fn native_modules(ctx: &CrossLayerContext) -> anyhow::Result<Value> {
-    let hbc_owned = ctx
-        .hbc
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("no Hermes bytecode found in target"))?;
+    let hbc_owned = ctx.require_hbc()?;
     let hbc = hbc_owned.hbc();
     let hbc_data = hbc_owned.bytes();
     let scan = droidsaw_hermes::scanner::scan_parsed_with_mode(
@@ -1683,10 +1698,7 @@ pub fn native_modules(ctx: &CrossLayerContext) -> anyhow::Result<Value> {
 // f.size as u64` + `if end > hbc_data.len() as u64 { bail }` guard —
 #[allow(clippy::arithmetic_side_effects, clippy::as_conversions, reason = "HBC bytecode region validated in u64 — `end = f.offset as u64 + f.size as u64` + `if end > hbc_data.len() as u64 { bail }` guard — before narrowing `as usize`; u32→u64/i64 widening cannot overflow.")]
 pub fn disasm(ctx: &CrossLayerContext, func_id: u32) -> anyhow::Result<Value> {
-    let hbc_owned = ctx
-        .hbc
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("no Hermes bytecode found in target"))?;
+    let hbc_owned = ctx.require_hbc()?;
     let hbc = hbc_owned.hbc();
     let hbc_data = hbc_owned.bytes();
 
@@ -1771,10 +1783,7 @@ pub fn disasm(ctx: &CrossLayerContext, func_id: u32) -> anyhow::Result<Value> {
 /// package references. Returns
 /// `{packages: [{name, ref_count}], _meta}`.
 pub fn npm_packages(ctx: &CrossLayerContext) -> anyhow::Result<Value> {
-    let hbc_owned = ctx
-        .hbc
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("no Hermes bytecode found in target"))?;
+    let hbc_owned = ctx.require_hbc()?;
     let hbc = hbc_owned.hbc();
     let re = regex::Regex::new(r"(?:^|/)node_modules/(@[^/]+/[^/]+|[^/]+)")?;
 
@@ -1824,10 +1833,7 @@ pub fn call_graph(
     search: Option<&str>,
     limit: Option<usize>,
 ) -> anyhow::Result<Value> {
-    let hbc_owned = ctx
-        .hbc
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("no Hermes bytecode found in target"))?;
+    let hbc_owned = ctx.require_hbc()?;
     let hbc = hbc_owned.hbc();
     let hbc_data = hbc_owned.bytes();
     let scan = droidsaw_hermes::scanner::scan_parsed_with_mode(
@@ -2262,6 +2268,10 @@ pub fn hbc(cmd: HbcCommands) -> anyhow::Result<Value> {
             parse_with_diag_scope(&path, |ctx| hbc_functions(ctx, search.as_deref()))
         }
         HbcCommands::Decompile { path, func_id, js, all } => parse_with_diag_scope(&path, |ctx| {
+            // `hbc decompile` names the hbc layer explicitly: a
+            // present-but-unparseable bundle is a hard typed error,
+            // never a silent fall-through to the DEX layer.
+            ctx.ensure_hbc_parsed()?;
             decompile(ctx, func_id.map(|id| id.to_string()).as_deref(), js, all)
         }),
         HbcCommands::Strings { path, search } => {
@@ -2314,10 +2324,7 @@ pub fn hbc_disassemble_to<W: std::io::Write>(
 ) -> anyhow::Result<()> {
     use droidsaw_hermes::parser::UnrecognizedReason;
 
-    let hbc_owned = ctx
-        .hbc
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("no Hermes bytecode found in target"))?;
+    let hbc_owned = ctx.require_hbc()?;
     let hbc = hbc_owned.hbc();
     let data = hbc_owned.bytes();
     let version = hbc.opcode_version();
@@ -3866,6 +3873,23 @@ pub(super) fn collect_apk_findings(ctx: &CrossLayerContext, entropy_threshold: f
         "HBC_FINDINGS_TRUNCATED",
         Layer::Hbc,
     ));
+
+    // A Hermes bundle the container carried but droidsaw could not
+    // parse is signal, never silence: the layer is a live code path
+    // the analysis is blind on (unknown future HBC layout, corruption,
+    // or deliberate anti-analysis bytes). The dex/apk layers still
+    // serve; this finding is the audit-envelope record of the gap.
+    if let Some(failure) = ctx.hbc_parse_error.as_ref() {
+        findings.push(Finding::new(
+            "HBC_BUNDLE_UNPARSEABLE",
+            Layer::Hbc,
+            Severity::Medium,
+            sanitize_detail(&format!(
+                "Hermes bundle present but unparseable; HBC-layer analysis is blind on a live code path: {}",
+                failure.message()
+            )),
+        ));
+    }
 
     // APK-specific audits: no-op for raw HBC inputs (apk is None).
     if let Some(apk) = ctx.apk.as_ref() {
@@ -5791,6 +5815,7 @@ mod detector_status_tests {
             path: "test".to_string(),
             apk: None,
             hbc: None,
+            hbc_parse_error: None,
             dex: Vec::new(),
             dex_direct_bytes: None,
             loaded_split_names: Vec::new(),

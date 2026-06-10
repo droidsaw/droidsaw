@@ -202,6 +202,14 @@ pub fn strings(
     // emit hermes findings on adversarial input. See xrefs.rs.
     let _drain_guard = crate::context::HermesFindingDrainGuard::install_discard();
 
+    // `--layer hbc` (and `hbc strings`) name the hbc layer explicitly:
+    // a present-but-unparseable bundle is a hard typed error, not an
+    // empty result. Unfiltered / other-layer requests stay contained —
+    // the broken layer simply contributes no rows.
+    if layer_filter == Some("hbc") {
+        ctx.ensure_hbc_parsed()?;
+    }
+
     let re = search.map(regex::Regex::new).transpose()?;
     // For native layer, default min_length to 4 (matches `strings` convention);
     // for all other layers default to 0 (preserve existing behaviour).
