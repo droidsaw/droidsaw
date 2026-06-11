@@ -2,7 +2,8 @@
 
 [package]
 name = "droidsaw"
-version = "1.0.0"
+version = "2.0.0"
+exclude = ["/tests", "/orchestration", "/fuzz"]
 edition = "2024"
 rust-version = "1.93"
 license = "BSD-3-Clause"
@@ -33,11 +34,11 @@ mcp = [
 ]
 
 [dependencies]
-droidsaw-hermes = "1"
-droidsaw-dex = "1"
-droidsaw-apk = "1"
-droidsaw-common = "1"
-droidsaw-cli-contract = "1"
+droidsaw-hermes = "2"
+droidsaw-dex = "2"
+droidsaw-apk = "2"
+droidsaw-common = "2"
+droidsaw-cli-contract = "2"
 anyhow = "1"
 thiserror = "2"
 clap = { version = "4", features = ["derive", "env"] }
@@ -99,7 +100,7 @@ tokio = { version = "1", features = ["full"] }
 # tests in this crate can construct a zero-init `Apk` via
 # `Apk::empty_for_testing()` without driving the parser. Production
 # code never enables this feature.
-droidsaw-apk = { version = "1", features = ["test-support"] }
+droidsaw-apk = { version = "2", features = ["test-support"] }
 # CycloneDX 1.5 spec validation gate for the corpus-sbom harness.
 # Re-parses the sbom command's JSON output via `Bom::parse_from_json_v1_5`
 # and asserts `validate_version(SpecVersion::V1_5)` is `Passed`. Not a

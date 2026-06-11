@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.0.0] - 2026-06-11
 
 ### Added
 
@@ -14,21 +14,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   above the threshold; stdout still carries the normal audit output. The
   exit-code table is published as consts in `droidsaw-cli-contract`
   (`EXIT_SUCCESS` / `EXIT_FINDINGS` / `EXIT_ERROR`).
-- Documented the `cargo auditable install` variant for fleet/CI: the
-  installed binary embeds its full dependency inventory (`.dep-v0`
-  section), auditable via `cargo audit bin` with no manifest present.
+- `audit --format sarif` — SARIF 2.1.0 report on stdout for code scanning.
+- Version provenance: `--version`, `_meta.tool_version` in every JSON
+  payload, MSRV pin, `--locked` install guidance, and the `cargo auditable
+  install` fleet/CI variant (binary embeds its `.dep-v0` dependency
+  inventory, auditable via `cargo audit bin`).
+- Audit envelope surfaces new layers' findings: AXML parse findings,
+  DEX spec-invariant findings (pool/topo order, reserved bits), and
+  LFH/central-directory ZIP anomalies translated to findings; `disasm`
+  renders an `Unrecognized` marker for broken HBC function regions.
+- Cross-layer taint: substantiated `FileRead`→`FileWrite` path traversal
+  (CWE-22) via a path-arg gate, severity-tiered by source-trust + first-
+  party locality.
+- README rewritten as the complete user guide; `CLAUDE.md` added as the
+  lean AI/operator driver.
 
 ### Fixed
 
-- Argv-level errors (mistyped flag, bad subcommand) now emit the typed
-  JSON error envelope on stdout (`USER_INPUT`) instead of exiting `2`
-  with empty stdout; clap's human-readable text still goes to stderr.
-  `--help` / `--version` keep their plain-text exit-0 convention.
-- The `--permissive-recovery` validation and `--single-thread` rayon
-  conflict paths now emit the typed envelope (`CONFIGURATION`) instead of
-  stderr-only text.
-- Unknown `--format` / `--mode` values classify as `CONFIGURATION`
-  instead of `INTERNAL`.
+- Every failure now emits the typed JSON error envelope on stdout: argv
+  errors (mistyped flag / bad subcommand) route through `USER_INPUT`
+  instead of exiting `2` with empty stdout (`--help`/`--version` keep their
+  plain-text exit-0 convention); the `--permissive-recovery` and
+  `--single-thread` rayon-conflict paths emit `CONFIGURATION` envelopes;
+  unknown `--format`/`--mode` values classify as `CONFIGURATION`, not
+  `INTERNAL`.
+- `dex methods --implementations` counts `class_data_item` membership, not
+  `code_off != 0` (includes abstract/native/miranda methods).
+- Containment: optional Hermes bundle parse failure contained to the hbc
+  layer; forged-leading-magic ZIPs routed to the APK parser; `class_defs`
+  perimeter gated against shadow-row attribution.
 
 ## [1.0.0] - 2026-05-25
 

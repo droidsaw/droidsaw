@@ -6,3 +6,6 @@
 # Secrets / local environment overrides — never commit.
 .env
 .env.*
+/fuzz/target
+/fuzz/Cargo.lock
+/orchestration
