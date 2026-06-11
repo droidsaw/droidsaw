@@ -84,6 +84,31 @@ impl std::fmt::Display for UsageError {
 
 impl std::error::Error for UsageError {}
 
+/// Sentinel for the `audit --fail-on` exit gate: the audit ran to
+/// completion and `count` emitted findings are at or above `threshold`.
+/// `main()` intercepts this **before** [`emit`] and maps it to
+/// `droidsaw_cli_contract::EXIT_FINDINGS` — stdout already carries the
+/// normal audit output, so no error envelope is written.
+#[derive(Debug)]
+pub struct FailOnTriggered {
+    /// The severity threshold the operator gated on.
+    pub threshold: droidsaw_common::Severity,
+    /// How many emitted findings are at or above the threshold.
+    pub count: usize,
+}
+
+impl std::fmt::Display for FailOnTriggered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} finding(s) at or above the --fail-on={:?} threshold",
+            self.count, self.threshold
+        )
+    }
+}
+
+impl std::error::Error for FailOnTriggered {}
+
 /// Classify an anyhow error by walking its source chain for known
 /// concrete types (std::io::Error kind, regex::Error, droidsaw_apk
 /// errors) and falling back to message-substring heuristics for

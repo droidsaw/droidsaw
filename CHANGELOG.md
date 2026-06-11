@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `audit --fail-on=<critical|high|medium|low|info>` — opt-in exit gate for
+  CI: exit code `1` (newly reserved) when any emitted finding is at or
+  above the threshold; stdout still carries the normal audit output. The
+  exit-code table is published as consts in `droidsaw-cli-contract`
+  (`EXIT_SUCCESS` / `EXIT_FINDINGS` / `EXIT_ERROR`).
+
+### Fixed
+
+- Argv-level errors (mistyped flag, bad subcommand) now emit the typed
+  JSON error envelope on stdout (`USER_INPUT`) instead of exiting `2`
+  with empty stdout; clap's human-readable text still goes to stderr.
+  `--help` / `--version` keep their plain-text exit-0 convention.
+- The `--permissive-recovery` validation and `--single-thread` rayon
+  conflict paths now emit the typed envelope (`CONFIGURATION`) instead of
+  stderr-only text.
+- Unknown `--format` / `--mode` values classify as `CONFIGURATION`
+  instead of `INTERNAL`.
+
 ## [1.0.0] - 2026-05-25
 
 ### Added

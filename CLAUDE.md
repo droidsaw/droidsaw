@@ -58,11 +58,14 @@ Java or Android SDK is needed. Install + build-from-source detail is in the [REA
   extracted from an APK automatically. Co-located `split_config.*.apk` siblings are auto-merged
   (`--no-auto-splits` to disable).
 - **Output** is JSON on **stdout** — one object, one array, or an NDJSON stream. Nothing else.
-  The documented plain-text exemptions: `--version` (clap convention), `hbc disassemble`,
-  `scan trufflehog`, and `decompile --all --js`.
+  The documented plain-text exemptions: `--version` and `--help` (clap convention),
+  `hbc disassemble`, `scan trufflehog`, and `decompile --all --js`.
 - **Progress** goes to **stderr**, prefixed `droidsaw: `.
-- **Exit code** is `0` on success, `2` on failure. Every failure is a typed JSON error envelope on
-  stdout: `{ "error": { "code": "USER_INPUT|PERMISSION|TRANSIENT|CONFIGURATION|INTERNAL", ... } }`.
+- **Exit code** is `0` on success, `2` on failure, and `1` is reserved for the opt-in
+  `audit --fail-on=<critical|high|medium|low|info>` gate: the audit completed, stdout carries the
+  normal audit output, and at least one emitted finding is at or above the threshold — gate a CI
+  pipeline on the exit code alone. Every failure (including argv errors) is a typed JSON error
+  envelope on stdout: `{ "error": { "code": "USER_INPUT|PERMISSION|TRANSIENT|CONFIGURATION|INTERNAL", ... } }`.
 - **Output is deterministic** — same input, byte-identical output across runs.
 
 Because stdout is always JSON, every command composes with [`jq`](https://jqlang.github.io/jq/):

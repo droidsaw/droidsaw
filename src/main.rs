@@ -114,6 +114,95 @@ struct Cli {
     command: Commands,
 }
 
+/// Map the CLI-contract `--fail-on` value onto the finding-side severity
+/// scale. Lives in the binary (not the types-only contract crate) so the
+/// contract keeps zero library dependencies.
+const fn fail_on_severity(
+    v: droidsaw_cli_contract::FailOnSeverity,
+) -> droidsaw_common::Severity {
+    match v {
+        droidsaw_cli_contract::FailOnSeverity::Critical => droidsaw_common::Severity::Critical,
+        droidsaw_cli_contract::FailOnSeverity::High => droidsaw_common::Severity::High,
+        droidsaw_cli_contract::FailOnSeverity::Medium => droidsaw_common::Severity::Medium,
+        droidsaw_cli_contract::FailOnSeverity::Low => droidsaw_common::Severity::Low,
+        droidsaw_cli_contract::FailOnSeverity::Info => droidsaw_common::Severity::Info,
+    }
+}
+
+/// Resolve the raw `--fail-on` argv value to a severity threshold.
+/// Unknown values are a CONFIGURATION error, surfaced before any parse
+/// work runs.
+fn resolve_fail_on(arg: Option<&str>) -> anyhow::Result<Option<droidsaw_common::Severity>> {
+    let Some(s) = arg else { return Ok(None) };
+    match droidsaw_cli_contract::FailOnSeverity::from_cli_str(s) {
+        Some(v) => Ok(Some(fail_on_severity(v))),
+        None => Err(anyhow::Error::new(error::ConfigError(format!(
+            "unknown --fail-on value: {s:?} (expected critical|high|medium|low|info)"
+        )))),
+    }
+}
+
+/// Apply the `--fail-on` gate to a typed findings set. `Severity`'s
+/// derived order puts Critical first, so at-or-above-threshold is `<=`.
+fn gate_fail_on_findings(
+    findings: &[droidsaw_common::Finding],
+    threshold: Option<droidsaw_common::Severity>,
+) -> anyhow::Result<()> {
+    let Some(t) = threshold else { return Ok(()) };
+    let count = findings.iter().filter(|f| f.severity <= t).count();
+    if count == 0 {
+        Ok(())
+    } else {
+        Err(anyhow::Error::new(error::FailOnTriggered { threshold: t, count }))
+    }
+}
+
+/// Apply the `--fail-on` gate to the serialized audit envelope (the
+/// default JSON output path). Gating the emitted JSON — not a
+/// pre-serialization snapshot — keeps the gate aligned with exactly what
+/// the consumer reads on stdout.
+///
+/// The gate is a CI security control, so it fails LOUD on any schema
+/// surprise rather than under-counting: a missing/non-array `findings`
+/// key, a finding with no `severity`, or a `severity` value that does not
+/// deserialize to the known scale are all wiring/schema bugs that must
+/// not silently pass a gated run. Each is an `Err` (classified Internal),
+/// not a skipped finding.
+fn gate_fail_on_json(
+    envelope: &serde_json::Value,
+    threshold: Option<droidsaw_common::Severity>,
+) -> anyhow::Result<()> {
+    let Some(t) = threshold else { return Ok(()) };
+    let findings = envelope
+        .get("findings")
+        .and_then(|f| f.as_array())
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "--fail-on gate armed but the audit envelope carries no findings array"
+            )
+        })?;
+    let mut count = 0usize;
+    for (i, f) in findings.iter().enumerate() {
+        let sev_value = f.get("severity").ok_or_else(|| {
+            anyhow::anyhow!("--fail-on gate: finding #{i} in the envelope has no severity field")
+        })?;
+        let severity: droidsaw_common::Severity =
+            serde_json::from_value(sev_value.clone()).map_err(|e| {
+                anyhow::anyhow!(
+                    "--fail-on gate: finding #{i} carries an unrecognized severity {sev_value}: {e}"
+                )
+            })?;
+        if severity <= t {
+            count = count.saturating_add(1);
+        }
+    }
+    if count == 0 {
+        Ok(())
+    } else {
+        Err(anyhow::Error::new(error::FailOnTriggered { threshold: t, count }))
+    }
+}
+
 /// Parse the `--permissive-recovery=foo,bar` opt list into a `PermissiveRecoveryOpts`.
 /// Returns `Err` with a usage menu if any opt name is unknown.
 fn resolve_permissive_recovery_opts(
@@ -262,6 +351,14 @@ enum Commands {
         /// `semgrep`).
         #[command(flatten)]
         semgrep_args: droidsaw::semgrep::SemgrepArgs,
+        /// Exit with code 1 when any emitted finding is at or above this
+        /// severity (`critical|high|medium|low|info`, case-insensitive).
+        /// Opt-in CI gate: stdout still carries the normal audit output;
+        /// only the exit code changes. Without the flag, exit codes keep
+        /// the plain 0-success / 2-error contract. Values are modeled by
+        /// `droidsaw_cli_contract::FailOnSeverity`.
+        #[arg(long = droidsaw_cli_contract::FLAG_FAIL_ON, value_name = "SEVERITY")]
+        fail_on: Option<String>,
     },
     /// Decompile: DEX class → Java, Hermes function → JS. Auto-dispatches.
     #[command(name = droidsaw_cli_contract::SUBCOMMAND_DECOMPILE)]
@@ -456,6 +553,12 @@ fn main() -> ExitCode {
     let (operation, result) = dispatch(cli.command, budget_spec, permissive_recovery_opts);
     match result {
         Ok(()) => ExitCode::SUCCESS,
+        // The --fail-on gate is not a failure: the audit completed and its
+        // output is already on stdout. Map the sentinel to the reserved
+        // findings exit code without writing an error envelope.
+        Err(e) if e.downcast_ref::<error::FailOnTriggered>().is_some() => {
+            ExitCode::from(droidsaw_cli_contract::EXIT_FINDINGS)
+        }
         Err(e) => error::emit(&e, operation),
     }
 }
@@ -531,12 +634,18 @@ fn dispatch(
             acquired_at,
             stix_feed,
             semgrep_args,
+            fail_on,
         } => (
             "audit",
             // `--format unsigned-evidence` short-circuits to the threat-model
             // pipeline: collect findings, write envelope + NDJSON + canonical
             // sqlite DB into `--output`. Default format keeps the existing
             // JSON-on-stdout shape.
+            (|| -> anyhow::Result<()> {
+            // Resolve the --fail-on threshold before any parse work: an
+            // unknown value is a CONFIGURATION error the operator should
+            // see immediately, not after a full audit pass.
+            let fail_on_threshold = resolve_fail_on(fail_on.as_deref())?;
             if format.as_deref()
                 == droidsaw_cli_contract::AuditOutputFormat::UnsignedEvidence.as_cli_str()
             {
@@ -585,7 +694,8 @@ fn dispatch(
                             "finding_set_hash": paths.finding_set_hash,
                             "stix_indicator_count": stix_indicators.len(),
                         });
-                        commands::print_json(&summary)
+                        commands::print_json(&summary)?;
+                        gate_fail_on_findings(&findings, fail_on_threshold)
                     })
                 })()
             } else if format.as_deref()
@@ -607,7 +717,8 @@ fn dispatch(
                         ctx.permissive_recovery = permissive_recovery_opts;
                         let findings = commands::collect_findings(&ctx, entropy)?;
                         let sarif = droidsaw::sarif::to_sarif(&findings);
-                        commands::print_json(&sarif)
+                        commands::print_json(&sarif)?;
+                        gate_fail_on_findings(&findings, fail_on_threshold)
                     })
                 })()
             } else if let Some(unknown) = format {
@@ -646,33 +757,45 @@ fn dispatch(
                         parsed_mode
                     };
                     let _ = no_update_db; // recorded for parity; future CLI sqlite-persist hook.
-                    if effective_mode.runs_semgrep() {
-                        run(&path, budget_spec, permissive_recovery_opts, |ctx| {
+                    // Inline rather than `run()`: the --fail-on gate reads
+                    // the envelope after it prints, which `run()`'s
+                    // print-and-return shape cannot express.
+                    let hash = CrossLayerContext::input_hash(&path)?;
+                    let mut budget = budget_spec.make_budget();
+                    droidsaw_common::diag::with_input_hash(&hash, || {
+                        let mut ctx = CrossLayerContext::parse_with_splits(
+                            &path,
+                            budget_spec.no_auto_splits,
+                            Some(&mut budget),
+                        )?;
+                        ctx.permissive_recovery = permissive_recovery_opts;
+                        let value = if effective_mode.runs_semgrep() {
                             commands::audit_full_with_mode(
-                                ctx,
+                                &ctx,
                                 entropy,
                                 output.as_deref(),
                                 &semgrep_args,
                                 effective_mode,
-                            )
-                        })
-                    } else {
-                        // Drop semgrep_args silently when the mode skips
-                        // semgrep — passing them with `--mode=basic` is
-                        // not an error (caller may have a script that
-                        // always sets them); they just don't fire. Pass
-                        // the actual mode through so the `detectors`
-                        // field reports `--mode=trufflehog` correctly
-                        // (CLI dispatch for trufflehog is not yet
-                        // wired; the field tags it `not_wired_into_cli`
-                        // for that mode).
-                        let _ = &semgrep_args;
-                        run(&path, budget_spec, permissive_recovery_opts, |ctx| {
-                            commands::audit_light_with_mode(ctx, entropy, effective_mode)
-                        })
-                    }
+                            )?
+                        } else {
+                            // Drop semgrep_args silently when the mode skips
+                            // semgrep — passing them with `--mode=basic` is
+                            // not an error (caller may have a script that
+                            // always sets them); they just don't fire. Pass
+                            // the actual mode through so the `detectors`
+                            // field reports `--mode=trufflehog` correctly
+                            // (CLI dispatch for trufflehog is not yet
+                            // wired; the field tags it `not_wired_into_cli`
+                            // for that mode).
+                            let _ = &semgrep_args;
+                            commands::audit_light_with_mode(&ctx, entropy, effective_mode)?
+                        };
+                        commands::print_json(&value)?;
+                        gate_fail_on_json(&value, fail_on_threshold)
+                    })
                 })()
-            },
+            }
+            })(),
         ),
 
         Commands::Decompile { path, target, js, all, class_index, search, out, overwrite } => (
@@ -1033,7 +1156,7 @@ mod cli_contract_roundtrip {
     use clap::CommandFactory;
     use droidsaw_cli_contract::{
         AuditMode, AuditOutputFormat, DexSubcommand, DroidsawFlags, DroidsawInvocation,
-        DroidsawSubcommand, HbcSubcommand, TOP_BINARY_NAME,
+        DroidsawSubcommand, FailOnSeverity, HbcSubcommand, TOP_BINARY_NAME,
     };
     use std::ffi::OsString;
     use std::path::PathBuf;
@@ -1083,11 +1206,17 @@ mod cli_contract_roundtrip {
         for format in AuditOutputFormat::ALL {
             for mode in AuditMode::ALL {
                 for update_db in [false, true] {
-                    calls.push(invocation(DroidsawSubcommand::Audit {
-                        format,
-                        mode,
-                        update_db,
-                    }));
+                    // None (flag absent) + every FailOnSeverity value.
+                    let mut fail_ons: Vec<Option<FailOnSeverity>> = vec![None];
+                    fail_ons.extend(FailOnSeverity::ALL.map(Some));
+                    for fail_on in fail_ons {
+                        calls.push(invocation(DroidsawSubcommand::Audit {
+                            format,
+                            mode,
+                            update_db,
+                            fail_on,
+                        }));
+                    }
                 }
             }
         }
@@ -1147,6 +1276,7 @@ mod cli_contract_roundtrip {
                     format,
                     mode,
                     update_db: true,
+                    fail_on: Some(FailOnSeverity::High),
                 });
                 let mut argv: Vec<OsString> = vec![OsString::from(TOP_BINARY_NAME)];
                 argv.extend(call.to_args());
@@ -1178,6 +1308,16 @@ mod cli_contract_roundtrip {
                     AuditMode::from_cli_str(got_mode),
                     Some(mode),
                     "--mode value parses back to the originating variant",
+                );
+                // clap arg id = the field name (`fail_on`), not the long
+                // flag name; `--format`/`--mode` coincide on both.
+                let got_fail_on = sub
+                    .get_one::<String>("fail_on")
+                    .expect("--fail-on was serialized and must reach the handler");
+                assert_eq!(
+                    FailOnSeverity::from_cli_str(got_fail_on),
+                    Some(FailOnSeverity::High),
+                    "--fail-on value parses back to the originating variant",
                 );
             }
         }
