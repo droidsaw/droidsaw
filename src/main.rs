@@ -611,7 +611,10 @@ fn dispatch(
                     })
                 })()
             } else if let Some(unknown) = format {
-                Err(anyhow::anyhow!("unknown --format value: {unknown:?}"))
+                Err(anyhow::Error::new(error::ConfigError(format!(
+                    "unknown --format value: {unknown:?} (expected unsigned-evidence|sarif; \
+                     omit the flag for the default JSON shape)"
+                ))))
             } else {
                 // Modular-mode dispatch. `--no-semgrep` (legacy) and
                 // `--mode=basic|trufflehog` both skip semgrep extraction.
@@ -628,9 +631,9 @@ fn dispatch(
                 // memory/time on adversarial input.
                 (|| -> anyhow::Result<()> {
                     let parsed_mode = droidsaw_cli_contract::AuditMode::from_cli_str(&mode)
-                        .ok_or_else(|| anyhow::anyhow!(
+                        .ok_or_else(|| anyhow::Error::new(error::ConfigError(format!(
                             "unknown --mode value: {mode:?} (expected basic|full|semgrep|trufflehog)"
-                        ))?;
+                        ))))?;
                     // `--no-semgrep` is back-compat with scripts pre-dating
                     // `--mode`. It hard-overrides to a no-semgrep variant.
                     let effective_mode = if no_semgrep {

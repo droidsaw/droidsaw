@@ -58,3 +58,20 @@ fn bad_subcommand_emits_user_input_envelope() {
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(envelope_code(&out), "USER_INPUT");
 }
+
+#[test]
+fn unknown_format_value_classifies_configuration() {
+    // Value-level misconfiguration is CONFIGURATION, not INTERNAL
+    // ("file a bug"). The format check runs before any input parse, so a
+    // nonexistent input path proves the ordering too.
+    let out = run_droidsaw(&["audit", "/nonexistent/x.apk", "--format=bogus"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(envelope_code(&out), "CONFIGURATION");
+}
+
+#[test]
+fn unknown_mode_value_classifies_configuration() {
+    let out = run_droidsaw(&["audit", "/nonexistent/x.apk", "--mode=bogus"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(envelope_code(&out), "CONFIGURATION");
+}
