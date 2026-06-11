@@ -202,8 +202,10 @@ enum Commands {
         no_semgrep: bool,
         /// Output format selector. Default = JSON to stdout (the
         /// existing audit shape). `unsigned-evidence` produces a canonical
-        /// NDJSON evidence envelope under `--output`.
-        #[arg(long, value_name = "FORMAT")]
+        /// NDJSON evidence envelope under `--output`; `sarif` emits a
+        /// SARIF 2.1.0 report to stdout. Accepted values are modeled by
+        /// `droidsaw_cli_contract::AuditOutputFormat`.
+        #[arg(long = droidsaw_cli_contract::FLAG_FORMAT, value_name = "FORMAT")]
         format: Option<String>,
         /// Detector selector — `basic | full | semgrep | trufflehog`.
         /// Default = `full` — `audit` carries comprehensive semantics;
@@ -499,7 +501,9 @@ fn dispatch(
             // pipeline: collect findings, write envelope + NDJSON + canonical
             // sqlite DB into `--output`. Default format keeps the existing
             // JSON-on-stdout shape.
-            if format.as_deref() == Some("unsigned-evidence") {
+            if format.as_deref()
+                == droidsaw_cli_contract::AuditOutputFormat::UnsignedEvidence.as_cli_str()
+            {
                 (|| -> anyhow::Result<()> {
                     let out_dir = output
                         .as_ref()
@@ -548,7 +552,9 @@ fn dispatch(
                         commands::print_json(&summary)
                     })
                 })()
-            } else if format.as_deref() == Some("sarif") {
+            } else if format.as_deref()
+                == droidsaw_cli_contract::AuditOutputFormat::Sarif.as_cli_str()
+            {
                 // `--format sarif` emits a SARIF 2.1.0 JSON report of the
                 // findings to stdout. Additive: the default JSON envelope and
                 // every other format are untouched. Findings are collected
@@ -973,5 +979,185 @@ mod tests {
         assert!(err.contains("multi_root"), "menu must list known opts: {err}");
         assert!(err.contains("unclosed_elements"));
         assert!(err.contains("orphan_end_element"));
+    }
+}
+
+#[cfg(test)]
+mod cli_contract_roundtrip {
+    //! Round-trips every `DroidsawInvocation` the contract crate can
+    //! express through this binary's clap `Command`. Any drift between
+    //! the contract's `to_args()` serialization and the clap surface
+    //! (flag rename, value-namespace change, removed subcommand) fails
+    //! here at test time instead of surfacing as a field report.
+
+    use super::Cli;
+    use clap::CommandFactory;
+    use droidsaw_cli_contract::{
+        AuditMode, AuditOutputFormat, DexSubcommand, DroidsawFlags, DroidsawInvocation,
+        DroidsawSubcommand, HbcSubcommand, TOP_BINARY_NAME,
+    };
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    /// Exhaustiveness tripwires: adding a variant to `DroidsawSubcommand`
+    /// or to a nested subcommand enum without covering it in
+    /// `all_invocations` turns one of these matches into a compile error,
+    /// forcing the new variant into the round-trip set.
+    fn assert_variant_enumerated(sub: &DroidsawSubcommand) {
+        match sub {
+            DroidsawSubcommand::Decompile { .. }
+            | DroidsawSubcommand::Audit { .. }
+            | DroidsawSubcommand::Info => {}
+            DroidsawSubcommand::Hbc { sub } => match sub {
+                HbcSubcommand::Info
+                | HbcSubcommand::Functions
+                | HbcSubcommand::Strings
+                | HbcSubcommand::Disassemble
+                | HbcSubcommand::Decompile { .. } => {}
+            },
+            DroidsawSubcommand::Dex { sub } => match sub {
+                DexSubcommand::Classes | DexSubcommand::Methods { .. } => {}
+            },
+        }
+    }
+
+    fn invocation(subcommand: DroidsawSubcommand) -> DroidsawInvocation {
+        DroidsawInvocation {
+            subcommand,
+            input: PathBuf::from("sample.apk"),
+            flags: DroidsawFlags::default(),
+        }
+    }
+
+    /// Every contract-expressible invocation: each `DroidsawSubcommand`
+    /// variant, with every variant-local flag combination.
+    fn all_invocations() -> Vec<DroidsawInvocation> {
+        let mut calls = Vec::new();
+        for all in [false, true] {
+            calls.push(invocation(DroidsawSubcommand::Decompile { all }));
+        }
+        calls.push(DroidsawInvocation {
+            subcommand: DroidsawSubcommand::Decompile { all: true },
+            input: PathBuf::from("sample.apk"),
+            flags: DroidsawFlags::new().with_out_dir("/tmp/out"),
+        });
+        for format in AuditOutputFormat::ALL {
+            for mode in AuditMode::ALL {
+                for update_db in [false, true] {
+                    calls.push(invocation(DroidsawSubcommand::Audit {
+                        format,
+                        mode,
+                        update_db,
+                    }));
+                }
+            }
+        }
+        calls.push(invocation(DroidsawSubcommand::Info));
+        for sub in [
+            HbcSubcommand::Info,
+            HbcSubcommand::Functions,
+            HbcSubcommand::Strings,
+            HbcSubcommand::Disassemble,
+        ] {
+            calls.push(invocation(DroidsawSubcommand::Hbc { sub }));
+        }
+        for all in [false, true] {
+            for js in [false, true] {
+                calls.push(invocation(DroidsawSubcommand::Hbc {
+                    sub: HbcSubcommand::Decompile { all, js },
+                }));
+            }
+        }
+        for sub in [
+            DexSubcommand::Classes,
+            DexSubcommand::Methods { implementations: false },
+            DexSubcommand::Methods { implementations: true },
+        ] {
+            calls.push(invocation(DroidsawSubcommand::Dex { sub }));
+        }
+        calls
+    }
+
+    #[test]
+    fn every_contract_invocation_parses_through_clap() {
+        let cmd = Cli::command();
+        let calls = all_invocations();
+        assert!(!calls.is_empty());
+        for call in &calls {
+            assert_variant_enumerated(&call.subcommand);
+            let mut argv: Vec<OsString> = vec![OsString::from(TOP_BINARY_NAME)];
+            argv.extend(call.to_args());
+            let parsed = cmd.clone().try_get_matches_from(&argv);
+            assert!(
+                parsed.is_ok(),
+                "contract invocation rejected by clap: argv={argv:?} err={}",
+                parsed.err().map(|e| e.to_string()).unwrap_or_default(),
+            );
+        }
+    }
+
+    #[test]
+    fn audit_format_and_mode_values_round_trip() {
+        // Beyond "clap accepts the argv": the values the audit handler
+        // would receive map back to the same contract variants they were
+        // serialized from, for every format × mode combination.
+        let cmd = Cli::command();
+        for format in AuditOutputFormat::ALL {
+            for mode in AuditMode::ALL {
+                let call = invocation(DroidsawSubcommand::Audit {
+                    format,
+                    mode,
+                    update_db: true,
+                });
+                let mut argv: Vec<OsString> = vec![OsString::from(TOP_BINARY_NAME)];
+                argv.extend(call.to_args());
+                let matches = cmd
+                    .clone()
+                    .try_get_matches_from(&argv)
+                    .expect("audit invocation parses");
+                let (sub_name, sub) = matches
+                    .subcommand()
+                    .expect("audit invocation has a subcommand");
+                assert_eq!(sub_name, droidsaw_cli_contract::SUBCOMMAND_AUDIT);
+                let got_format = sub.get_one::<String>("format").map(String::as_str);
+                assert_eq!(
+                    got_format,
+                    format.as_cli_str(),
+                    "--format value seen by clap matches the contract serialization",
+                );
+                if let Some(value) = got_format {
+                    assert_eq!(
+                        AuditOutputFormat::from_cli_str(value),
+                        Some(format),
+                        "--format value parses back to the originating variant",
+                    );
+                }
+                let got_mode = sub
+                    .get_one::<String>("mode")
+                    .expect("--mode has a default and is always present");
+                assert_eq!(
+                    AuditMode::from_cli_str(got_mode),
+                    Some(mode),
+                    "--mode value parses back to the originating variant",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn audit_mode_default_matches_contract_default() {
+        // The contract's `AuditMode::default()` mirrors the binary's
+        // `--mode` default_value; drift in either direction fails here.
+        let cmd = Cli::command();
+        let argv = [TOP_BINARY_NAME, "audit", "sample.apk"];
+        let matches = cmd
+            .clone()
+            .try_get_matches_from(argv)
+            .expect("bare audit invocation parses");
+        let (_, sub) = matches.subcommand().expect("audit subcommand present");
+        let got_mode = sub.get_one::<String>("mode").expect("--mode default applies");
+        assert_eq!(AuditMode::from_cli_str(got_mode), Some(AuditMode::default()));
+        // And the flag-absent default format reaches the handler as None.
+        assert_eq!(sub.get_one::<String>("format"), None);
     }
 }
