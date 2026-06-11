@@ -43,6 +43,8 @@ If you are driving droidsaw:
 ```sh
 cargo install droidsaw                 # the CLI
 cargo install droidsaw --features mcp  # also installs the droidsaw-mcp server
+cargo auditable install --locked droidsaw  # fleet/CI: binary embeds its dependency inventory
+                                           # (verify later: cargo audit bin $(which droidsaw))
 ```
 
 `cargo` pulls the `droidsaw-*` library crates from crates.io and compiles locally. Prereqs: a Rust

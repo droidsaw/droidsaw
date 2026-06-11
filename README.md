@@ -23,6 +23,20 @@ Java/Android SDK is needed.
 Installing from automation or CI? Use `cargo install --locked droidsaw` — it builds against the
 dependency versions pinned in the publish-time lockfile, so the same release installs reproducibly.
 
+For fleet or CI installs, prefer the [`cargo auditable`](https://github.com/rust-secure-code/cargo-auditable)
+variant — it embeds the full crate dependency list inside the binary itself (a compressed JSON
+record in a dedicated linker section), so the artifact stays auditable long after the build
+environment is gone:
+
+```sh
+cargo install cargo-auditable cargo-audit   # one-time tooling
+cargo auditable install --locked droidsaw   # binary carries its own dependency inventory
+cargo audit bin $(which droidsaw)           # audit the installed artifact, no manifest needed
+```
+
+`cargo audit bin` reads the embedded inventory and checks it against the RustSec advisory
+database — the binary answers "what exactly is in you?" years later, with nothing but the file.
+
 > Working on droidsaw itself? Check out the `droidsaw` repo and the five `droidsaw-*` library repos as
 > siblings, then build `droidsaw/` — its dev-loop `[patch.crates-io]` wires in the local `../droidsaw-*`
 > crates instead of crates.io.

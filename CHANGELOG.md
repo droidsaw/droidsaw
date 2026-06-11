@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   above the threshold; stdout still carries the normal audit output. The
   exit-code table is published as consts in `droidsaw-cli-contract`
   (`EXIT_SUCCESS` / `EXIT_FINDINGS` / `EXIT_ERROR`).
+- Documented the `cargo auditable install` variant for fleet/CI: the
+  installed binary embeds its full dependency inventory (`.dep-v0`
+  section), auditable via `cargo audit bin` with no manifest present.
 
 ### Fixed
 
