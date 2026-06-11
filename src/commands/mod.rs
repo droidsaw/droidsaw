@@ -4075,7 +4075,7 @@ pub(super) fn collect_apk_findings(ctx: &CrossLayerContext, entropy_threshold: f
         // detail string can name the offset; in practice 0x0104
         // appears at most once per AndroidManifest in the field.
         if let Some(raw) = apk.manifest_raw.as_ref()
-            && let Ok((_, unknown_chunks, axml_findings)) =
+            && let Ok((_, unknown_chunks, _)) =
                 Manifest::from_binary_xml_with_config(raw, &ParseConfig::lenient())
         {
             for uc in &unknown_chunks {
@@ -4103,11 +4103,12 @@ pub(super) fn collect_apk_findings(ctx: &CrossLayerContext, entropy_threshold: f
             }
 
             // AXML parse-time findings (e.g. AXML_NON_CANONICAL_HEADER_SIZE,
-            // AXML_MULTIPLE_ROOTS) computed during decode reach the audit
-            // envelope here. Before this wire they were dropped at the
-            // crate boundary because the manifest path returned only the
-            // manifest and the unknown-chunk catalogue.
-            findings.extend(axml_findings);
+            // AXML_MULTIPLE_ROOTS) are deliberately NOT extended here:
+            // `audit_security_with_yara_overrides` above already surfaces
+            // them via `Apk::axml_structural_findings` (the same lenient
+            // decode), so extending the reparse's copy would double-count
+            // every AXML structural finding in the envelope. This reparse
+            // exists only for the unknown-chunk catalogue.
         }
     }
 
