@@ -52,6 +52,24 @@ toolchain ([rustup](https://rustup.rs)) and a C compiler (`cc`/`clang`). `semgre
 are optional (used by `audit --mode=full`, `--mode=semgrep`, `--mode=trufflehog`); YARA is built in. No
 Java or Android SDK is needed. Install + build-from-source detail is in the [README](README.md#install).
 
+**Building from a source checkout** (not needed to *use* droidsaw — `cargo install` above is the
+normal path; PRs aren't currently solicited). The workspace wires its sibling library crates via a
+`[patch.crates-io]` block that points at `../droidsaw-common`, `../droidsaw-cli-contract`,
+`../droidsaw-dex`, `../droidsaw-hermes`, `../droidsaw-apk`. A bare clone of just this repo therefore
+**fails** to build with a missing path-dependency error. Clone all six repos as siblings under one
+parent directory, then build `droidsaw/`:
+
+```sh
+for r in droidsaw droidsaw-common droidsaw-cli-contract droidsaw-dex droidsaw-hermes droidsaw-apk; do
+  git clone https://github.com/droidsaw/$r
+done
+cd droidsaw && cargo build   # the [patch.crates-io] block resolves the five siblings from disk
+```
+
+If you (an AI assistant) are asked to build a checkout and hit `error: failed to load source for
+dependency ... ../droidsaw-<crate>`, the cause is missing sibling repos — clone them as above; do
+not switch the user to `cargo install` (that installs the published crate, ignoring their checkout).
+
 ---
 
 ## I/O contract

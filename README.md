@@ -119,8 +119,7 @@ Concrete flows for the four people droidsaw is built for. All commands are verif
 ```sh
 droidsaw info app-release.apk                                  # what's in the build
 droidsaw audit app-release.apk --mode=basic                    # fast hermetic audit (~10-30s, no subprocesses)
-droidsaw audit app-release.apk --mode=basic \
-  | jq -e '[.findings[] | select(.severity=="Critical" or .severity=="High")] | length == 0'   # CI gate
+droidsaw audit app-release.apk --mode=basic --fail-on=high     # CI gate: exit 1 if any High+ finding (no jq)
 droidsaw audit app-release.apk --mode=basic --format sarif > droidsaw.sarif   # GitHub code scanning
 droidsaw scan sbom app-release.apk > sbom.json                 # CycloneDX 1.5 SBOM
 ```
