@@ -2685,6 +2685,12 @@ pub fn yara(
         }
     }
 
+    // The per-string Aho-Corasick prefilter is keyed to the bundled
+    // ruleset's literal anchors; it must not gate caller-supplied rules.
+    // Set at the selection site (not inferred from the holder's variant)
+    // so a future borrowed-but-user-supplied ruleset cannot silently
+    // re-enable the prefilter and drop caller-rule matches.
+    let mut rules_are_bundled = false;
     let holder = if let Some(src) = rules_src {
         // Security: caller-supplied inline source goes through the restricted
         // compiler that disables `include` and limits `import` to the
@@ -2698,6 +2704,7 @@ pub fn yara(
                 progress!("no --rules supplied, using bundled ruleset (credential + packer)");
                 let r = bundled_rules()
                     .ok_or_else(|| anyhow::anyhow!("bundled rules failed to compile"))?;
+                rules_are_bundled = true;
                 RulesHolder::Borrowed(r)
             }
             Some(p) => {
@@ -2783,7 +2790,7 @@ pub fn yara(
         .collect();
 
     for hbc_path in &hbc_asset_paths {
-        let per_string = scan_hbc_per_string(rules, &apk.path, hbc_path);
+        let per_string = scan_hbc_per_string(rules, &apk.path, hbc_path, rules_are_bundled);
         progress!(
             "yara: hermes-bundle {:?} produced {:?} per-string matches",
             hbc_path,
@@ -2955,6 +2962,7 @@ fn scan_hbc_per_string(
     rules: &droidsaw_apk::yara_scan::Rules,
     apk_path: &str,
     hbc_asset_path: &str,
+    bundled_anchor_prefilter: bool,
 ) -> Vec<droidsaw_apk::yara_scan::YaraMatch> {
     // RAII drain guard: replaces the pre-existing entry-only discard
     // that this function used to do. The prior pattern (discard at
@@ -3045,7 +3053,15 @@ fn scan_hbc_per_string(
         // `twilio_account_sid`) begin with non-literal character classes
         // and are bypassed; corpus baselines observed zero
         // `hermes-string:` matches for any of them.
-        if !droidsaw_apk::yara_scan::string_contains_credential_prefix(&s) {
+        //
+        // The parity contract holds ONLY for the bundled ruleset:
+        // caller-supplied rules (`yara --rules` / inline source) have
+        // arbitrary anchors the credential-prefix automaton knows
+        // nothing about, so for those every non-empty string must reach
+        // the scanner — the prefilter would silently drop their matches.
+        if bundled_anchor_prefilter
+            && !droidsaw_apk::yara_scan::string_contains_credential_prefix(&s)
+        {
             continue;
         }
         let target = format!("hermes-string:{}:{}", hbc_asset_path, i);
@@ -4024,7 +4040,7 @@ pub(super) fn collect_apk_findings(ctx: &CrossLayerContext, entropy_threshold: f
         {
             for hbc_path in &hbc_asset_paths {
                 hbc_extra_yara_matches.extend(scan_hbc_per_string(
-                    rules, &apk.path, hbc_path,
+                    rules, &apk.path, hbc_path, /* bundled rules */ true,
                 ));
             }
         }
