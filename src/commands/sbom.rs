@@ -2539,8 +2539,13 @@ mod tests {
     )]
     fn empty_archive() -> ZipArchive<File> {
         use std::io::Write as _;
+        // Unique path per call: tests in this binary run concurrently, so a
+        // pid-only key is shared by every caller and the create/read pair
+        // races (observed as UnexpectedEof in ZipArchive::new).
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let pid = std::process::id();
-        let path = std::env::temp_dir().join(format!("sbom-streamc-{pid}.zip"));
+        let path = std::env::temp_dir().join(format!("sbom-streamc-{pid}-{n}.zip"));
         let file = File::create(&path).unwrap();
         let mut zw = zip::ZipWriter::new(file);
         let opts = zip::write::SimpleFileOptions::default()
