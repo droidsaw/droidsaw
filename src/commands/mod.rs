@@ -18,15 +18,17 @@
 //!     "count": 1,
 //!     "truncated": false,
 //!     "hint": "Use --search to filter; large apks can emit 100k+ strings",
-//!     "related": ["xrefs","frida","trufflehog"]
+//!     "related": ["xrefs","frida","trufflehog"],
+//!     "tool_version": "1.0.0"
 //!   }
 //! }
 //! ```
 //!
 //! `_meta.count` is the returned length, `_meta.truncated` is true when a
-//! `--limit` cut the result, `_meta.hint` suggests what to try next, and
+//! `--limit` cut the result, `_meta.hint` suggests what to try next,
 //! `_meta.related` names 2-4 sibling subcommands the agent can chain
-//! into.
+//! into, and `_meta.tool_version` is the `CARGO_PKG_VERSION` of the
+//! binary that produced the payload (build-constant, deterministic).
 
 use std::path::PathBuf;
 
@@ -488,6 +490,7 @@ pub(super) fn meta(count: usize, truncated: bool, hint: &str, related: &[&str]) 
         "truncated": truncated,
         "hint": hint,
         "related": related,
+        "tool_version": env!("CARGO_PKG_VERSION"),
     })
 }
 
@@ -6014,5 +6017,26 @@ mod detector_status_tests {
                 mode,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod meta_tool_version_tests {
+    //! Lock the `_meta.tool_version` provenance field on the shared
+    //! `meta()` funnel: every command payload built through it
+    //! self-identifies the producing binary version. The value is
+    //! `CARGO_PKG_VERSION` — build-constant, so determinism gauges
+    //! (byte-identical output across runs of the same build) are
+    //! unaffected.
+    use super::meta;
+
+    #[test]
+    fn meta_tool_version_matches_cargo_pkg_version() {
+        let m = meta(1, false, "hint", &["strings"]);
+        assert_eq!(
+            m.get("tool_version").and_then(|v| v.as_str()),
+            Some(env!("CARGO_PKG_VERSION")),
+            "_meta.tool_version must equal CARGO_PKG_VERSION; got: {m}",
+        );
     }
 }

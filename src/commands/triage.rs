@@ -731,6 +731,7 @@ fn execute_plan(plan: &Plan, write: bool) -> anyhow::Result<Value> {
             },
             "review_banner": plan.review_banner,
             "related": ["audit", "info", "decompile"],
+            "tool_version": env!("CARGO_PKG_VERSION"),
         }
     }))
 }

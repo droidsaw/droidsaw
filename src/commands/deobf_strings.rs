@@ -133,12 +133,12 @@ pub fn deobf_strings(
                         "halt_budget_exceeded_count": result.halt_budget_exceeded_count,
                         "unsupported_count": result.unsupported_count,
                     },
-                    "_meta": {
-                        "count": plaintext_count,
-                        "truncated": false,
-                        "hint": hint,
-                        "related": ["decompile", "strings", "xrefs"],
-                    }
+                    "_meta": super::meta(
+                        plaintext_count,
+                        false,
+                        &hint,
+                        &["decompile", "strings", "xrefs"],
+                    ),
                 }));
             }
             Err(DriverError::ClassNotFound { .. }) => {

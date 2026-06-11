@@ -20,6 +20,9 @@ only prerequisites are a Rust toolchain ([rustup](https://rustup.rs)) and a C co
 `semgrep` and `trufflehog` are optional (for `audit --mode=full`, `--mode=semgrep`, or `--mode=trufflehog`); YARA is built in. No
 Java/Android SDK is needed.
 
+Installing from automation or CI? Use `cargo install --locked droidsaw` — it builds against the
+dependency versions pinned in the publish-time lockfile, so the same release installs reproducibly.
+
 > Working on droidsaw itself? Check out the `droidsaw` repo and the five `droidsaw-*` library repos as
 > siblings, then build `droidsaw/` — its dev-loop `[patch.crates-io]` wires in the local `../droidsaw-*`
 > crates instead of crates.io.
@@ -42,7 +45,7 @@ Every command composes with [`jq`](https://jqlang.github.io/jq/); worked per-aud
 
 **Inputs:** APK, XAPK, `.hbc`, `.dex`. Hermes bundles and DEX files are extracted from an APK automatically; co-located `split_config.*.apk` siblings are auto-merged (`--no-auto-splits` to disable).
 
-**Output:** stdout is one JSON object, array, or NDJSON stream — nothing else. Progress goes to stderr prefixed `droidsaw: `. Exit code is 0 on success, 2 on failure; every failure is a typed JSON error envelope on stdout:
+**Output:** stdout is one JSON object, array, or NDJSON stream — nothing else. The documented plain-text exemptions: `--version` (clap convention), `hbc disassemble` (instruction stream for differential tooling), `scan trufflehog` (raw string feed), and `decompile --all --js` (concatenated JS). Progress goes to stderr prefixed `droidsaw: `. Exit code is 0 on success, 2 on failure; every failure is a typed JSON error envelope on stdout:
 
 ```json
 {

@@ -4,6 +4,7 @@
 name = "droidsaw"
 version = "1.0.0"
 edition = "2024"
+rust-version = "1.93"
 license = "BSD-3-Clause"
 description = "DROIDSAW — unified Android reverse engineering CLI. Hermes, DEX, APK signing. JSON output, MCP server. Bytecode is not a security layer."
 repository = "https://github.com/droidsaw/droidsaw"

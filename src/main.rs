@@ -50,6 +50,7 @@ type CtxJsonFn = Box<dyn FnOnce(&CrossLayerContext) -> anyhow::Result<serde_json
 #[derive(Parser)]
 #[command(
     name = "droidsaw",
+    version,
     about = "DROIDSAW — Android reverse engineering toolkit. JSON output, agent-first.",
     long_about = "Unified Android reverse engineering CLI. Every subcommand writes JSON to \
 stdout and progress to stderr. Exit code is non-zero on failure and stdout carries an error \
@@ -1159,5 +1160,46 @@ mod cli_contract_roundtrip {
         assert_eq!(AuditMode::from_cli_str(got_mode), Some(AuditMode::default()));
         // And the flag-absent default format reaches the handler as None.
         assert_eq!(sub.get_one::<String>("format"), None);
+    }
+}
+
+#[cfg(test)]
+mod version_flag {
+    //! `--version` / `-V` succeed through the clap `Command` and report
+    //! the crate version. Clap models a version display as an `Err` with
+    //! `ErrorKind::DisplayVersion` and exit code 0 — these tests pin
+    //! exactly that shape, so a regression back to "unexpected argument"
+    //! (exit 2, empty stdout) fails here.
+
+    use super::Cli;
+    use clap::error::ErrorKind;
+    use clap::CommandFactory;
+    use droidsaw_cli_contract::TOP_BINARY_NAME;
+
+    #[test]
+    fn version_flags_display_version_and_exit_zero() {
+        for flag in ["--version", "-V"] {
+            let err = Cli::command()
+                .try_get_matches_from([TOP_BINARY_NAME, flag])
+                .expect_err("version display surfaces as a clap Err variant");
+            assert_eq!(
+                err.kind(),
+                ErrorKind::DisplayVersion,
+                "{flag} must be recognized as a version display",
+            );
+            assert_eq!(err.exit_code(), 0, "{flag} must exit 0");
+        }
+    }
+
+    #[test]
+    fn version_output_carries_crate_version() {
+        let err = Cli::command()
+            .try_get_matches_from([TOP_BINARY_NAME, "--version"])
+            .expect_err("version display surfaces as a clap Err variant");
+        let rendered = err.to_string();
+        assert!(
+            rendered.contains(env!("CARGO_PKG_VERSION")),
+            "--version output must carry CARGO_PKG_VERSION; got: {rendered}",
+        );
     }
 }

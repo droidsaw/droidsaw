@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `apk-info` — container report: manifest + signing + ELF + entropy
 - `info` / `hbc` / `dex` — per-layer bytecode summaries and subcommands
 - MCP server (`droidsaw-mcp`): 13 tools over stdio or streamable-HTTP — `load`, `audit`, `query`, `decompile`, `taint`, `xrefs`, `signing`, `manifest`, `info`, `strings`, `frida`, `triage`, `investigate`, `diff`; large outputs stream to tempfile rather than context window
-- SQLite export: `findings` + `taint_flows` schemas at rev 4; `query` MCP tool executes read-only `SELECT` against the audit DB
+- SQLite export: `findings` + `taint_flows` schemas at rev 6; `query` MCP tool executes read-only `SELECT` against the audit DB
 - Semgrep integration: decompiled DEX source extracted to disk and fed to Semgrep; custom rules via `--rules` or `DROIDSAW_SEMGREP_RULES`
 - TruffleHog integration: extracted strings from every layer piped to TruffleHog; verified hits land in `credentials` view
 - YARA-X integration: bundled credential/packer/crypto/anti-analysis rule packs; provenance-aware suppression; custom rules accepted
