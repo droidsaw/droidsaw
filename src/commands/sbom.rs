@@ -1152,7 +1152,14 @@ fn ml_model_component(model: &droidsaw_apk::ml_models::MlModelFile) -> Value {
     // prefix as a stable identifier so the purl + bom-ref remain
     // well-formed and unique.
     let basename: String = if inner_basename.is_empty() {
-        format!("model-{}", &model.sha256[..16.min(model.sha256.len())])
+        // `.get` rather than slicing: the sha256 field is hex ASCII by
+        // construction, but the lint floor requires the non-panicking
+        // form; a non-boundary index falls back to the full string.
+        let prefix = model
+            .sha256
+            .get(..16.min(model.sha256.len()))
+            .unwrap_or(model.sha256.as_str());
+        format!("model-{prefix}")
     } else {
         inner_basename.to_owned()
     };

@@ -404,7 +404,9 @@ fn parse_version(s: &str) -> (Vec<u32>, u8) {
             current = 0;
             saw_digit = false;
         } else if c.is_ascii_lowercase() && saw_digit {
-            suffix = c as u8;
+            // Infallible: `is_ascii_lowercase` bounds `c` to ASCII; the
+            // fallback keeps the no-suffix semantics if that ever broke.
+            suffix = u8::try_from(c).unwrap_or(0);
             break;
         } else {
             break;

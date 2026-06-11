@@ -127,7 +127,13 @@ pub fn bulk_emit_to_dir(
     let per_dex: Vec<anyhow::Result<Option<Value>>> = (0..ctx.dex.len())
         .into_par_iter()
         .map(|i| -> anyhow::Result<Option<Value>> {
-            let dex = &ctx.dex[i];
+            // Minted index: i comes from 0..ctx.dex.len() above, so a miss
+            // here is a logic bug — keep it loud in debug builds while the
+            // `.get` satisfies the deny-floor in release.
+            debug_assert!(i < ctx.dex.len(), "minted dex index out of range");
+            let Some(dex) = ctx.dex.get(i) else {
+                return Ok(None);
+            };
             let Some(dex_data) = ctx.dex_bytes(i) else {
                 return Ok(None);
             };
@@ -152,9 +158,9 @@ pub fn bulk_emit_to_dir(
                     if dex.class_def_is_shadowed(class_defs_idx) {
                         return Ok(ClassEmit { classes: 0, methods: 0, sources_bytes: 0 });
                     }
-                    let Some(descriptor) = dex
-                        .type_descriptors
-                        .get(class_def.class_idx.0 as usize)
+                    let Some(descriptor) = usize::try_from(class_def.class_idx.0)
+                        .ok()
+                        .and_then(|idx| dex.type_descriptors.get(idx))
                         .cloned()
                     else {
                         return Ok(ClassEmit { classes: 0, methods: 0, sources_bytes: 0 });
@@ -178,7 +184,7 @@ pub fn bulk_emit_to_dir(
                     Ok(ClassEmit {
                         classes: 1,
                         methods: count_class_methods(dex, class_def),
-                        sources_bytes: source.len() as u64,
+                        sources_bytes: u64::try_from(source.len()).unwrap_or(u64::MAX),
                     })
                 })
                 .collect();
@@ -291,7 +297,7 @@ pub fn bulk_emit_to_dir(
                     .with_context(|| format!("writing {}", full.display()))?;
                 Ok(HbcEmit {
                     functions: 1,
-                    js_bytes: source.len() as u64,
+                    js_bytes: u64::try_from(source.len()).unwrap_or(u64::MAX),
                 })
             })
             .collect();
@@ -324,7 +330,15 @@ pub fn bulk_emit_to_dir(
     let strings_meta = write_strings_dump(ctx, dir)?;
 
     let completed_at = chrono::Utc::now();
-    let wall_seconds = (completed_at - started_at).num_milliseconds() as f64 / 1000.0;
+    // `signed_duration_since` saturates instead of panicking on overflow;
+    // `f64::from(i32)` is the lossless conversion. Negative skew (clock
+    // stepped backwards mid-run) clamps to 0; overflow saturates at
+    // i32::MAX ms (~24.8 days), far past any real bulk emit.
+    let wall_ms = completed_at
+        .signed_duration_since(started_at)
+        .num_milliseconds()
+        .max(0);
+    let wall_seconds = f64::from(i32::try_from(wall_ms).unwrap_or(i32::MAX)) / 1000.0;
 
     let mut layers = serde_json::Map::new();
     if !ctx.dex.is_empty() {
@@ -431,11 +445,7 @@ fn hex_sha256(bytes: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(bytes);
     let digest = h.finalize();
-    let mut s = String::with_capacity(64);
-    for byte in digest {
-        let _ = std::fmt::Write::write_fmt(&mut s, format_args!("{byte:02x}"));
-    }
-    s
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Name of the i-th DEX in the loaded context. For APK input, this is the
@@ -491,9 +501,12 @@ fn count_class_methods(
     dex.class_datas
         .get(&class_def.class_data_off)
         .map(|cd| {
-            cd.direct_methods
-                .len()
-                .saturating_add(cd.virtual_methods.len()) as u64
+            u64::try_from(
+                cd.direct_methods
+                    .len()
+                    .saturating_add(cd.virtual_methods.len()),
+            )
+            .unwrap_or(u64::MAX)
         })
         .unwrap_or(0)
 }
@@ -575,7 +588,7 @@ fn write_strings_dump(ctx: &CrossLayerContext, dir: &Path) -> anyhow::Result<Val
                 lines = lines.saturating_add(1);
             }
         }
-        let bytes = buf.len() as u64;
+        let bytes = u64::try_from(buf.len()).unwrap_or(u64::MAX);
         fs::write(&path, &buf)?;
         let sha = hex_sha256(buf.as_bytes());
         out.insert(
@@ -607,7 +620,7 @@ fn write_strings_dump(ctx: &CrossLayerContext, dir: &Path) -> anyhow::Result<Val
                 lines = lines.saturating_add(1);
             }
         }
-        let bytes = buf.len() as u64;
+        let bytes = u64::try_from(buf.len()).unwrap_or(u64::MAX);
         fs::write(&path, &buf)?;
         let sha = hex_sha256(buf.as_bytes());
         out.insert(
