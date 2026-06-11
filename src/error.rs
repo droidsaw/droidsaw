@@ -54,6 +54,36 @@ impl ErrorClass {
     }
 }
 
+/// Typed marker for operator-supplied configuration that cannot be
+/// honored: an unknown flag value (`--format`, `--mode`, `--fail-on`,
+/// `--permissive-recovery`) or an environment conflict (rayon pool
+/// already initialized against `--single-thread`). Classifies as
+/// [`ErrorClass::Configuration`] without message-substring heuristics.
+#[derive(Debug)]
+pub struct ConfigError(pub String);
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+/// Typed marker for argv-level usage errors (clap parse failures:
+/// unknown flag, missing argument, bad subcommand). Classifies as
+/// [`ErrorClass::UserInput`].
+#[derive(Debug)]
+pub struct UsageError(pub String);
+
+impl std::fmt::Display for UsageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for UsageError {}
+
 /// Classify an anyhow error by walking its source chain for known
 /// concrete types (std::io::Error kind, regex::Error, droidsaw_apk
 /// errors) and falling back to message-substring heuristics for
@@ -61,6 +91,12 @@ impl ErrorClass {
 pub fn classify(err: &anyhow::Error) -> ErrorClass {
     // Walk the error chain looking for typed sources first.
     for cause in err.chain() {
+        if cause.downcast_ref::<ConfigError>().is_some() {
+            return ErrorClass::Configuration;
+        }
+        if cause.downcast_ref::<UsageError>().is_some() {
+            return ErrorClass::UserInput;
+        }
         if let Some(io_err) = cause.downcast_ref::<io::Error>() {
             return classify_io(io_err);
         }

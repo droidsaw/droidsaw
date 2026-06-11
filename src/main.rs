@@ -400,7 +400,10 @@ enum Commands {
 
 fn main() -> ExitCode {
     droidsaw_common::diag::init();
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(e) => return handle_clap_error(&e),
+    };
     if cli.single_thread {
         // Configure rayon to use exactly one worker thread. `build_global` can
         // only be called once per process and must run before any rayon work,
@@ -419,13 +422,16 @@ fn main() -> ExitCode {
             .is_err()
             && rayon::current_num_threads() != 1
         {
-            eprintln!(
-                "error: --single-thread cannot be honored — rayon pool is already \
+            let msg = format!(
+                "--single-thread cannot be honored — rayon pool is already \
                  initialized with {} threads (likely RAYON_NUM_THREADS env var). Set \
                  RAYON_NUM_THREADS=1 before invoking, or remove the conflicting env var.",
                 rayon::current_num_threads()
             );
-            return ExitCode::from(2);
+            // Human-readable text on stderr; the typed envelope on stdout
+            // (CONFIGURATION) keeps the JSON-on-stdout failure contract.
+            eprintln!("error: {msg}");
+            return error::emit(&anyhow::Error::new(error::ConfigError(msg)), "single-thread");
         }
     }
     let budget_spec = BudgetSpec {
@@ -438,8 +444,13 @@ fn main() -> ExitCode {
     let permissive_recovery_opts = match resolve_permissive_recovery_opts(&cli.permissive_recovery) {
         Ok(d) => d,
         Err(msg) => {
+            // Human-readable text on stderr; typed envelope (CONFIGURATION)
+            // on stdout per the failure contract.
             eprintln!("{msg}");
-            return ExitCode::from(2);
+            return error::emit(
+                &anyhow::Error::new(error::ConfigError(msg)),
+                "permissive-recovery",
+            );
         }
     };
     let (operation, result) = dispatch(cli.command, budget_spec, permissive_recovery_opts);
@@ -447,6 +458,30 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => error::emit(&e, operation),
     }
+}
+
+/// Route a clap parse outcome through the exit contract. `--help` /
+/// `--version` keep their documented plain-text exit-0 convention; every
+/// real argv error prints clap's human-readable text on stderr and a
+/// typed `USER_INPUT` envelope on stdout, exiting `EXIT_ERROR` — closing
+/// the "bad flag → exit 2 with zero stdout bytes" envelope bypass.
+fn handle_clap_error(e: &clap::Error) -> ExitCode {
+    use clap::error::ErrorKind;
+    if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
+        // clap prints these to stdout itself; ignore a broken pipe — the
+        // exit code still communicates.
+        drop(e.print());
+        return ExitCode::from(droidsaw_cli_contract::EXIT_SUCCESS);
+    }
+    // clap routes error text to stderr for all other kinds.
+    drop(e.print());
+    let summary = e
+        .to_string()
+        .lines()
+        .next()
+        .unwrap_or("invalid command-line arguments")
+        .to_owned();
+    error::emit(&anyhow::Error::new(error::UsageError(summary)), "argv")
 }
 
 fn dispatch(
